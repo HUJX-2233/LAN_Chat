@@ -49,9 +49,26 @@ interface MessageDao {
     @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit) ORDER BY seq ASC, tsSent ASC, msgId ASC")
     fun observeRecent(convId: String, limit: Int): Flow<List<MessageEntity>>
 
-    /** 早于 beforeSeq 的最近 limit 条，用于上翻加载更早历史。 */
-    @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId AND seq < :beforeSeq ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit) ORDER BY seq ASC, tsSent ASC, msgId ASC")
-    suspend fun before(convId: String, beforeSeq: Long, limit: Int): List<MessageEntity>
+    /**
+     * 早于复合游标 (seq, tsSent, msgId) 的最近 limit 条，用于上翻加载更早历史。
+     * 必须用复合键：出站与入站 seq 独立编号，同一 seq 会有两行（R-501）。
+     */
+    @Query(
+        "SELECT * FROM (" +
+            "SELECT * FROM messages WHERE convId = :convId AND (" +
+            "seq < :beforeSeq OR " +
+            "(seq = :beforeSeq AND tsSent < :beforeTsSent) OR " +
+            "(seq = :beforeSeq AND tsSent = :beforeTsSent AND msgId < :beforeMsgId)" +
+            ") ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit" +
+            ") ORDER BY seq ASC, tsSent ASC, msgId ASC",
+    )
+    suspend fun before(
+        convId: String,
+        beforeSeq: Long,
+        beforeTsSent: Long,
+        beforeMsgId: String,
+        limit: Int,
+    ): List<MessageEntity>
 
     @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
     suspend fun list(convId: String): List<MessageEntity>

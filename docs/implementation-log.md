@@ -237,6 +237,25 @@
 - **修复**：`receiveLoop` 增加来源校验（端口必须等于 `peerPort`，主机字符串或解析后 IP 必须等于 `peerHost`），外来包丢弃并记 `drop-foreign` 日志。由 `PeerLinkConfig.verifySource` 控制，**生产默认开启**；内存总线替身显式关闭。
 - **回归**：`PeerLinkBoundaryTest` 3 例——外来主机被丢、端口不符被丢、来源匹配正常落库并回 ACK；真实 UDP 下发送一条仍正常 `ack`，证明没有误杀。
 
+### D-015 · 分页游标用单键 seq，双向对话上翻静默丢消息（评审 R-501，P0）
+- **现象**：出站与入站的 `seq` 是两个独立单调序列，同一会话里同一 `seq` 对应两行。`messagesBefore` 用 `seq < beforeSeq` 做游标，当切点落在某个撞号组的第二行时，该组第一行被永久跳过。
+- **为什么此前的实测没发现**：分页合同用例与 1000 条实测都是**单向灌入**（seq 全唯一），与真实双向对话形态不同。
+- **修复**：游标改为复合键 `(seq, tsSent, msgId)`，与 `MessageOrder.COMPARATOR` 排序键完全对齐：
+  - `ChatStore.messagesBefore(convId, beforeSeq, beforeTsSent, beforeMsgId, limit)`
+  - Room DAO 用三段 OR 条件；`MemoryChatStore` 直接用 `MessageOrder.COMPARATOR` 比较
+  - Controller/ViewModel 的游标由 `Long` 改为 `ChatMessage`
+- **回归**：`双向对话上翻到底不丢任何一条`——40 轮双向 + 额外一条入站 = 81 行，反复上翻直到取空，断言取到的 msgId 集合等于全量集合且无重复。
+- **模拟器复验**：40 入站 + 40 出站 = **80 行、40 组撞号**，上翻到最早能看到 `对方第 1 条` 与 `out1` 两行都在。
+
+### D-016 · 上翻加载会"自动连翻到底"（评审 R-503，P1）
+- **现象**：`LaunchedEffect` 的 key 含 `messages.size`，加载一页后 effect 重启、位置仍在阈值内 → 立即再加载，列表自己把全部历史翻完，用户想停也停不下来。
+- **修复**：改用"每页到达后放行一次请求"的闸门（`requestGate`）+ `distinctUntilChanged`，只在进入阈值区时请求一次；并发由 ViewModel 的 `loadingOlder` 兜住。
+- **教训**：第一次修复（布尔标记，只在离开阈值区时重置）引入了反方向的回归——加载后位置仍留在阈值内，再也不请求，翻不动。模拟器上翻卡在第 16 条才发现。这类 UI 状态机必须实测，光看单测不会暴露。
+
+### D-017 · `pendingOverflow` 在锁外赋值（评审 R-502，P1）
+- **修复**：`resumePending` 改为在 `mutex.withLock` 内写 `pendingOverflow`，与 `send`/`refill` 路径统一；字段注释写明"只在 mutex 内读写"。
+
+
 
 
 #### 第二轮评审（`docs/code-review-64a13ce.md`）处理结果

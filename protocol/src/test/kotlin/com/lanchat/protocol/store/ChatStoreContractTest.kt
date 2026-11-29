@@ -117,11 +117,13 @@ class ChatStoreContractTest {
             store.saveIncomingIfAbsent("m-" + seq, CONV, seq, "第 " + seq + " 条", seq, seq)
         }
 
-        val page1 = store.messagesBefore(CONV, beforeSeq = 1001, limit = 50)
+        // 游标是复合键 (seq, tsSent, msgId)；用远超最大值的占位游标表示"从尾部开始"。
+        val page1 = store.messagesBefore(CONV, 99_999, 99_999, "\uFFFF", 50)
         assertEquals(50, page1.size)
         assertEquals(1000L, page1.last().seq)
 
-        val page2 = store.messagesBefore(CONV, beforeSeq = page1.first().seq, limit = 50)
+        val c1 = page1.first()
+        val page2 = store.messagesBefore(CONV, c1.seq, c1.tsSent, c1.msgId, 50)
         assertEquals(50, page2.size)
         assertEquals("第二页应紧接第一页之前", 950L, page2.last().seq)
 
@@ -129,7 +131,8 @@ class ChatStoreContractTest {
         val overlap = page2.count { it.msgId in page1Ids }
         assertEquals("两页不得重叠", 0, overlap)
 
-        val earliest = store.messagesBefore(CONV, beforeSeq = 51, limit = 100)
+        // 取 seq 1..100 之前的 100 条，实际只有 50 条（1..50）。
+        val earliest = store.messagesBefore(CONV, 51, 0, "", 100)
         assertEquals(50, earliest.size)
         assertEquals("最早一页不应越界", 1L, earliest.first().seq)
     }
@@ -159,6 +162,38 @@ class ChatStoreContractTest {
     @Test(timeout = 10_000)
     fun 空会话的最后一条消息为空() = runBlocking {
         assertEquals(null, store().observeLastMessage(CONV).first())
+    }
+
+    @Test(timeout = 30_000)
+    fun 双向对话上翻到底不丢任何一条() = runBlocking {
+        val store = store()
+        // 真实形态：出站与入站各自从 1 开始编号，同一 seq 在表里有两行（R-501 的触发条件）。
+        repeat(40) { index ->
+            val seq = index + 1L
+            store.appendOutgoing("out-$seq", CONV, "我方第 $seq 条", 1_000 + seq)
+            store.saveIncomingIfAbsent("in-$seq", CONV, seq, "对方第 $seq 条", 2_000 + seq, 2_000 + seq)
+        }
+        // 对端多一条，总行数 81（奇数，切点必然落在某个撞号组中间）。
+        store.saveIncomingIfAbsent("in-41", CONV, 41, "对方第 41 条", 3_000, 3_000)
+
+        val all = store.messages(CONV)
+        assertEquals("总行数", 81, all.size)
+
+        // 从尾部开始反复上翻，直到取空。
+        val collected = mutableListOf<com.lanchat.protocol.model.ChatMessage>()
+        var page = store.observeRecentMessages(CONV, 50).first()
+        collected += page
+        var guard = 0
+        while (page.isNotEmpty() && guard++ < 20) {
+            val cursor = page.first()
+            page = store.messagesBefore(CONV, cursor.seq, cursor.tsSent, cursor.msgId, 50)
+            collected += page
+        }
+
+        val collectedIds = collected.map { it.msgId }.toSet()
+        val allIds = all.map { it.msgId }.toSet()
+        assertEquals("上翻必须取到全部消息，不得因撞号跳过", allIds, collectedIds)
+        assertEquals("不得重复取到同一条", collected.size, collectedIds.size)
     }
 
     companion object {

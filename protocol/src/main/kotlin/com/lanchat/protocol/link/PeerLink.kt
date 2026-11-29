@@ -81,7 +81,8 @@ class PeerLink(
     private var lastResendAllAt: Long = Long.MIN_VALUE / 2
     private var cooldownPullScheduled = false
 
-    /** 有消息因 [PeerLinkConfig.maxPending] 上限留在库里未进入内存队列，调度循环需回捞。 */
+    /** 有消息因 [PeerLinkConfig.maxPending] 上限留在库里未进入内存队列，调度循环需回捞。
+     *  **只在 [mutex] 内读写**（R-502：锁外赋值会让调度循环读到过期值而漏掉回捞）。 */
     private var pendingOverflow = false
 
     /** HELLO 携带对方设备名时回调，用于更新会话标题。 */
@@ -433,11 +434,12 @@ class PeerLink(
     private suspend fun resumePending() {
         val list = store.pendingOutgoing(convId)
         if (list.isEmpty()) return
-        val deferred = mutex.withLock {
-            var deferredCount = 0
+        mutex.withLock {
             list.forEach { message ->
                 if (pending.size >= config.maxPending) {
-                    deferredCount++
+                    // 启动时积压超过上限：剩下的留在库里，调度循环腾出空位后由 refill 捞回。
+                    // pendingOverflow 必须与本判断在同一把锁内写，否则调度循环可能读到 false 而漏掉回捞（R-502）。
+                    pendingOverflow = true
                     return@forEach
                 }
                 pending[message.msgId] = Pending(
@@ -448,10 +450,7 @@ class PeerLink(
                     nextRetryAt = clock.elapsed(),
                 )
             }
-            deferredCount > 0
         }
-        // 启动时积压超过上限：剩下的留在库里，调度循环腾出空位后由 refill 捞回。
-        if (deferred) pendingOverflow = true
         signal.trySend(Unit)
     }
 

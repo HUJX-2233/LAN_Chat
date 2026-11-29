@@ -64,6 +64,8 @@ import com.lanchat.ui.theme.SurfaceWhite
 import com.lanchat.ui.theme.TextMuted
 import com.lanchat.ui.theme.TextPrimary
 import com.lanchat.ui.theme.TextSecondary
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val LOAD_OLDER_THRESHOLD = 8
 
@@ -106,10 +108,27 @@ fun ChatScreen(
     }
 
     // 滚到顶部附近时加载更早一页，保证千条历史不全量加载（E-04）。
-    LaunchedEffect(listState, messages.size, hasMore) {
+    //
+    // 两个细节（review 0c01a0a R-503）：
+    // 1. messages.size 不能作为 key —— 加载完一页它就会变，effect 重启后位置仍在阈值内。
+    // 2. 用"请求计数"而不是布尔标记：每页返回后允许再请求一次，但不会在阈值区间内
+    //    反复触发；同一时刻的并发由 ViewModel 的 loadingOlder 挡住。
+    val requestGate = remember { MutableStateFlow(0) }
+    LaunchedEffect(listState, hasMore, messages.size) {
         if (!hasMore || messages.isEmpty()) return@LaunchedEffect
+        // 新一页到达后放行一次（messages.size 变化说明上一次加载已完成）。
+        requestGate.value++
         snapshotFlow { listState.firstVisibleItemIndex }
-            .collect { first -> if (first <= LOAD_OLDER_THRESHOLD) onLoadOlder() }
+            .distinctUntilChanged()
+            .collect { first ->
+                if (first <= LOAD_OLDER_THRESHOLD) {
+                    // 只有"从阈值外进入阈值内"才请求，避免区间内每次滚动都触发。
+                    if (requestGate.value > 0) {
+                        requestGate.value--
+                        onLoadOlder()
+                    }
+                }
+            }
     }
 
     Column(Modifier.fillMaxSize().background(ScreenBg)) {

@@ -61,8 +61,8 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
 
     private val selectedConv = MutableStateFlow<String?>(null)
 
-    /** 当前已加载到的最早 seq；上翻加载更早历史后前移。 */
-    private val earliestLoaded = MutableStateFlow<Long?>(null)
+    /** 上翻游标：复合键 (seq, tsSent, msgId)，与存储层排序键一致（R-501）。 */
+    private val earliestCursor = MutableStateFlow<ChatMessage?>(null)
 
     private val olderLoaded = MutableStateFlow<List<ChatMessage>>(emptyList())
 
@@ -72,8 +72,8 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
             flowOf(emptyList())
         } else {
             controller.recentMessages(convId).onEach { recent: List<ChatMessage> ->
-                // 记录当前页最早 seq，作为上翻请求的游标。
-                if (olderLoaded.value.isEmpty()) earliestLoaded.value = recent.firstOrNull()?.seq
+                // 尚未加载更早历史时，游标跟随当前页最早一条。
+                if (olderLoaded.value.isEmpty()) earliestCursor.value = recent.firstOrNull()
             }
         }
     }
@@ -94,23 +94,28 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
     fun selectConversation(convId: String) {
         selectedConv.value = convId
         olderLoaded.value = emptyList()
-        earliestLoaded.value = null
+        earliestCursor.value = null
         _hasMore.value = true
     }
 
     /** 上翻到顶时加载更早的一页；没有更多或正在加载时是空操作。 */
     fun loadOlder() {
         val convId = selectedConv.value ?: return
-        val cursor = earliestLoaded.value ?: return
+        val cursor = earliestCursor.value ?: return
         if (loadingOlder || !_hasMore.value) return
         loadingOlder = true
         viewModelScope.launch {
             try {
-                val page = controller.messagesBefore(convId, cursor)
+                val page = controller.messagesBefore(
+                    convId = convId,
+                    beforeSeq = cursor.seq,
+                    beforeTsSent = cursor.tsSent,
+                    beforeMsgId = cursor.msgId,
+                )
                 if (page.isEmpty()) {
                     _hasMore.value = false
                 } else {
-                    earliestLoaded.value = page.first().seq
+                    earliestCursor.value = page.first()
                     olderLoaded.value = (page + olderLoaded.value).sortedWith(MessageOrder.COMPARATOR)
                     if (page.size < ChatController.DEFAULT_PAGE_SIZE) _hasMore.value = false
                 }

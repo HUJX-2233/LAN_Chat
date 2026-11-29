@@ -144,8 +144,14 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
     override fun observeRecentMessages(convId: String, limit: Int): Flow<List<ChatMessage>> =
         messageDao.observeRecent(convId, limit).map { list -> list.map { it.toModel() } }
 
-    override suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int): List<ChatMessage> =
-        messageDao.before(convId, beforeSeq, limit).map { it.toModel() }
+    override suspend fun messagesBefore(
+        convId: String,
+        beforeSeq: Long,
+        beforeTsSent: Long,
+        beforeMsgId: String,
+        limit: Int,
+    ): List<ChatMessage> =
+        messageDao.before(convId, beforeSeq, beforeTsSent, beforeMsgId, limit).map { it.toModel() }
 
     override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
         messageDao.observeLast(convId).map { it?.toModel() }

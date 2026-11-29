@@ -73,9 +73,17 @@ class ChatController(
     fun recentMessages(convId: String, limit: Int = DEFAULT_PAGE_SIZE): Flow<List<ChatMessage>> =
         store.observeRecentMessages(convId, limit)
 
-    /** 上翻加载更早历史。 */
-    suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int = DEFAULT_PAGE_SIZE): List<ChatMessage> =
-        store.messagesBefore(convId, beforeSeq, limit)
+    /**
+     * 上翻加载更早历史。游标是复合键 `(seq, tsSent, msgId)`：
+     * 出站与入站 seq 独立编号，只用 seq 会跳过撞号组的另一半（R-501）。
+     */
+    suspend fun messagesBefore(
+        convId: String,
+        beforeSeq: Long,
+        beforeTsSent: Long,
+        beforeMsgId: String,
+        limit: Int = DEFAULT_PAGE_SIZE,
+    ): List<ChatMessage> = store.messagesBefore(convId, beforeSeq, beforeTsSent, beforeMsgId, limit)
 
     fun lastMessage(convId: String): Flow<ChatMessage?> = store.observeLastMessage(convId)
 

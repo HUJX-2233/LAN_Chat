@@ -65,8 +65,18 @@ interface ChatStore {
      */
     fun observeRecentMessages(convId: String, limit: Int): Flow<List<ChatMessage>>
 
-    /** 早于 [beforeSeq] 的最近 [limit] 条消息（升序），供上翻加载更早历史。 */
-    suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int): List<ChatMessage>
+    /** 早于游标的最近 [limit] 条消息（升序），供上翻加载更早历史。
+     *
+     * 游标必须是**复合键** `(seq, tsSent, msgId)`：出站与入站的 `seq` 是两个独立单调序列，
+     * 同一会话里同一 `seq` 会对应两行。只用 `seq < beforeSeq` 会跳过撞号组的另一半（R-501）。
+     */
+    suspend fun messagesBefore(
+        convId: String,
+        beforeSeq: Long,
+        beforeTsSent: Long,
+        beforeMsgId: String,
+        limit: Int,
+    ): List<ChatMessage>
 
     /** 会话最后一条消息，供会话列表预览，避免为每行加载全部历史。 */
     fun observeLastMessage(convId: String): Flow<ChatMessage?>

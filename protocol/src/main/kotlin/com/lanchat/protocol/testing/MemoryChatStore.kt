@@ -141,13 +141,29 @@ class MemoryChatStore : ChatStore {
                 .takeLast(limit)
         }
 
-    override suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int): List<ChatMessage> =
-        mutex.withLock {
-            messages.values
-                .filter { it.convId == convId && it.seq < beforeSeq }
-                .sortedWith(MessageOrder.COMPARATOR)
-                .takeLast(limit)
-        }
+    override suspend fun messagesBefore(
+        convId: String,
+        beforeSeq: Long,
+        beforeTsSent: Long,
+        beforeMsgId: String,
+        limit: Int,
+    ): List<ChatMessage> = mutex.withLock {
+        // 复合游标比较：与 MessageOrder.COMPARATOR 的 (seq, tsSent, msgId) 完全一致（R-501）。
+        val cursor = ChatMessage(
+            msgId = beforeMsgId,
+            convId = convId,
+            seq = beforeSeq,
+            body = "",
+            tsSent = beforeTsSent,
+            tsReceived = 0,
+            outgoing = false,
+            status = MessageStatus.PENDING,
+        )
+        messages.values
+            .filter { it.convId == convId && MessageOrder.COMPARATOR.compare(it, cursor) < 0 }
+            .sortedWith(MessageOrder.COMPARATOR)
+            .takeLast(limit)
+    }
 
     override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
         revision.map { messages.values.filter { it.convId == convId }.maxWithOrNull(MessageOrder.COMPARATOR) }
