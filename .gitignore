@@ -24,3 +24,7 @@ captures/
 *.apk
 *.aab
 *.keystore
+
+# 文档构建产物（含 node_modules，绝不入库）
+.docx-build/
+node_modules/
