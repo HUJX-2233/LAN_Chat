@@ -1,0 +1,281 @@
+package com.lanchat.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.lanchat.protocol.Protocol
+import com.lanchat.protocol.model.MessageStatus
+import com.lanchat.ui.components.OnlineDot
+import com.lanchat.ui.components.PeerAvatar
+import com.lanchat.ui.components.StatusTail
+import com.lanchat.ui.components.WarnSurface
+import com.lanchat.ui.components.WarnText
+import com.lanchat.ui.model.ChatHeaderUi
+import com.lanchat.ui.model.MessageUi
+import com.lanchat.ui.theme.BrandBlue
+import com.lanchat.ui.theme.BubbleIn
+import com.lanchat.ui.theme.BubbleOut
+import com.lanchat.ui.theme.BubbleOutText
+import com.lanchat.ui.theme.HairLine
+import com.lanchat.ui.theme.ScreenBg
+import com.lanchat.ui.theme.SurfaceWhite
+import com.lanchat.ui.theme.TextMuted
+import com.lanchat.ui.theme.TextPrimary
+import com.lanchat.ui.theme.TextSecondary
+
+/**
+ * 聊天页（UI 原型第 2、3 屏）：四态尾标、离线横幅、300 字计数、长文本不撑破气泡。
+ * 消息顺序由数据层保证，这里不排序（review.md §3.5）。
+ */
+@Composable
+fun ChatScreen(
+    header: ChatHeaderUi,
+    messages: List<MessageUi>,
+    onBack: () -> Unit,
+    onSend: (String) -> Unit,
+) {
+    var draft by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val charCount = remember(draft) { draft.codePointCount(0, draft.length) }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.size - 1)
+        }
+    }
+
+    Column(Modifier.fillMaxSize().background(ScreenBg)) {
+        ChatTopBar(header = header, onBack = onBack)
+
+        if (!header.online) {
+            OfflineBanner()
+        }
+
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(messages, key = { it.msgId }) { message ->
+                MessageRow(message = message, peerName = header.peerName)
+            }
+        }
+
+        InputBar(
+            draft = draft,
+            charCount = charCount,
+            onDraftChange = { draft = it },
+            onSend = {
+                onSend(draft)
+                draft = ""
+            },
+        )
+    }
+}
+
+@Composable
+private fun ChatTopBar(header: ChatHeaderUi, onBack: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(54.dp)
+            .background(SurfaceWhite)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(onClick = onBack) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回", tint = TextPrimary)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(header.peerName, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = TextPrimary)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OnlineDot(online = header.online, size = 6.dp)
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    (if (header.online) "在线 · " else "离线 · ") + header.peerAddress,
+                    fontSize = 10.sp,
+                    color = TextMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OfflineBanner() {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(WarnSurface)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("⚠", fontSize = 11.sp, color = WarnText)
+        Spacer(Modifier.width(6.dp))
+        Text(
+            "对方已离线，消息每 30 秒自动重试，收到即确认",
+            fontSize = 11.sp,
+            color = WarnText,
+        )
+    }
+}
+
+@Composable
+private fun MessageRow(message: MessageUi, peerName: String) {
+    Row(
+        Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (message.outgoing) {
+            Spacer(Modifier.width(40.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                BubbleColumn(message)
+            }
+        } else {
+            PeerAvatar(name = peerName, size = 26.dp)
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                BubbleColumn(message)
+            }
+            Spacer(Modifier.width(40.dp))
+        }
+    }
+}
+
+@Composable
+private fun BubbleColumn(message: MessageUi) {
+    val shape = RoundedCornerShape(
+        topStart = 13.dp,
+        topEnd = 13.dp,
+        bottomEnd = if (message.outgoing) 5.dp else 13.dp,
+        bottomStart = if (message.outgoing) 13.dp else 5.dp,
+    )
+    Column(horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start) {
+        Box(
+            Modifier
+                .clip(shape)
+                .background(if (message.outgoing) BubbleOut else BubbleIn)
+                .then(if (message.outgoing) Modifier else Modifier.border(1.dp, HairLine, shape))
+                .padding(horizontal = 11.dp, vertical = 8.dp),
+        ) {
+            Text(
+                text = message.body,
+                fontSize = 14.5.sp,
+                lineHeight = 21.sp,
+                color = if (message.outgoing) BubbleOutText else TextPrimary,
+            )
+        }
+        Spacer(Modifier.height(3.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(message.timeLabel, fontSize = 9.5.sp, color = TextMuted)
+            if (message.outgoing) {
+                Spacer(Modifier.width(5.dp))
+                StatusTail(status = message.status, attempts = message.attempts, onBubble = false)
+            }
+        }
+    }
+}
+
+@Composable
+private fun InputBar(
+    draft: String,
+    charCount: Int,
+    onDraftChange: (String) -> Unit,
+    onSend: () -> Unit,
+) {
+    val overLimit = charCount > Protocol.MAX_BODY_CHARS
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(SurfaceWhite)
+            .imePadding()
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Bottom) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Color(0xFFF1F4F9))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                if (draft.isEmpty()) {
+                    Text("输入消息…", fontSize = 14.sp, color = Color(0xFF9AA2B1))
+                }
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraftChange,
+                    textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = TextPrimary),
+                    cursorBrush = SolidColor(BrandBlue),
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .size(38.dp)
+                    .clip(CircleShape)
+                    .background(if (draft.isNotBlank() && !overLimit) BrandBlue else Color(0xFFD8DEE9))
+                    .clickable(enabled = draft.isNotBlank() && !overLimit, onClick = onSend),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    Icons.AutoMirrored.Filled.Send,
+                    contentDescription = "发送",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+        if (draft.isNotEmpty()) {
+            Text(
+                text = charCount.toString() + "/" + Protocol.MAX_BODY_CHARS,
+                fontSize = 10.sp,
+                color = if (overLimit) Color(0xFFD93A3A) else TextMuted,
+                modifier = Modifier.align(Alignment.End).padding(top = 4.dp, end = 2.dp),
+            )
+        }
+    }
+}

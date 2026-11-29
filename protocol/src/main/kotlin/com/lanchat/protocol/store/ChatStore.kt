@@ -1,0 +1,59 @@
+package com.lanchat.protocol.store
+
+import com.lanchat.protocol.model.ChatMessage
+import com.lanchat.protocol.model.Conversation
+import com.lanchat.protocol.model.MessageStatus
+import kotlinx.coroutines.flow.Flow
+
+/**
+ * 持久化接口（development.md §4.1）。Room 实现见 app 模块，内存实现用于纯 JVM 测试。
+ *
+ * 三处事务边界（缺一"不丢失"即为空话）：
+ * 1. [nextSeq] 内部自增，并发调用不重号；
+ * 2. "落库 + 回 ACK"由调用方保证先提交后发包；
+ * 3. [updateStatus] 与 attempts 一起写。
+ */
+interface ChatStore {
+    /** 创建或更新会话元数据，返回最新会话。 */
+    suspend fun openConversation(id: String, peerName: String, peerIp: String, peerPort: Int): Conversation
+
+    suspend fun conversation(convId: String): Conversation?
+
+    /** 会话列表按 lastMsgAt 降序。 */
+    fun observeConversations(): Flow<List<Conversation>>
+
+    /** 事务内取下一个发送序号并持久化 lastSeq。 */
+    suspend fun nextSeq(convId: String): Long
+
+    /** 先落库再发包：写一条 PENDING 的出站消息。 */
+    suspend fun saveOutgoing(msgId: String, convId: String, seq: Long, body: String, ts: Long): ChatMessage
+
+    /** 改状态与重试次数；ACKED 为终态，实现须拒绝将其改回其他状态。 */
+    suspend fun updateStatus(msgId: String, status: MessageStatus, attempts: Int)
+
+    /**
+     * 入站消息原子落库：msgId 已存在返回 false（去重的唯一实现点），否则写入并返回 true。
+     * 收到的 seq 必须原样保存，因为它是发送方的逻辑序号。
+     */
+    suspend fun saveIncomingIfAbsent(
+        msgId: String,
+        convId: String,
+        seq: Long,
+        body: String,
+        tsSent: Long,
+        tsReceived: Long,
+    ): Boolean
+
+    /** 未完成发送的消息（仅排除 ACKED），按 seq 升序，供重启续传。 */
+    suspend fun pendingOutgoing(convId: String): List<ChatMessage>
+
+    /** 会话全部消息，必须按 [com.lanchat.protocol.model.MessageOrder] 升序返回。 */
+    suspend fun messages(convId: String): List<ChatMessage>
+
+    fun observeMessages(convId: String): Flow<List<ChatMessage>>
+
+    /** 更新会话最后活跃时间（收到消息时调用）。 */
+    suspend fun touchConversation(convId: String, lastMsgAt: Long)
+
+    suspend fun close()
+}

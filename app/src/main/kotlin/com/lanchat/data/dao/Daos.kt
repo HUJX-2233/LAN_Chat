@@ -1,0 +1,83 @@
+package com.lanchat.data.dao
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import com.lanchat.data.entity.ConversationEntity
+import com.lanchat.data.entity.MessageEntity
+import com.lanchat.data.entity.PeerEntity
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ConversationDao {
+    @Query("SELECT * FROM conversations WHERE id = :id")
+    suspend fun find(id: String): ConversationEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(entity: ConversationEntity): Long
+
+    @Query("UPDATE conversations SET peerName = :peerName, peerIp = :peerIp, peerPort = :peerPort WHERE id = :id")
+    suspend fun updatePeer(id: String, peerName: String, peerIp: String, peerPort: Int)
+
+    @Query("UPDATE conversations SET lastSeq = :seq WHERE id = :id")
+    suspend fun updateLastSeq(id: String, seq: Long)
+
+    @Query("UPDATE conversations SET lastMsgAt = :at WHERE id = :id")
+    suspend fun updateLastMsgAt(id: String, at: Long)
+
+    @Query("UPDATE conversations SET lastMsgAt = :at WHERE id = :id AND lastMsgAt < :at")
+    suspend fun raiseLastMsgAt(id: String, at: Long)
+
+    @Query("SELECT * FROM conversations ORDER BY lastMsgAt DESC")
+    fun observeAll(): Flow<List<ConversationEntity>>
+
+    @Query("SELECT * FROM conversations ORDER BY lastMsgAt DESC")
+    suspend fun all(): List<ConversationEntity>
+
+    @Query("DELETE FROM conversations WHERE id = :id")
+    suspend fun delete(id: String)
+}
+
+@Dao
+interface MessageDao {
+    // 排序责任在存储层（review.md §3.5）：seq 主序，tsSent 仅用于跨方向同序号时定序。
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    fun observe(convId: String): Flow<List<MessageEntity>>
+
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    suspend fun list(convId: String): List<MessageEntity>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(entity: MessageEntity): Long
+
+    @Query("SELECT * FROM messages WHERE msgId = :msgId")
+    suspend fun find(msgId: String): MessageEntity?
+
+    @Query("UPDATE messages SET status = :status, attempts = :attempts WHERE msgId = :msgId")
+    suspend fun updateStatus(msgId: String, status: String, attempts: Int)
+
+    @Query("SELECT * FROM messages WHERE convId = :convId AND outgoing = 1 AND status != 'ACKED' ORDER BY seq ASC")
+    suspend fun pendingOutgoing(convId: String): List<MessageEntity>
+
+    @Query("SELECT COUNT(*) FROM messages WHERE convId = :convId")
+    suspend fun count(convId: String): Int
+
+    @Query("SELECT COUNT(*) FROM messages")
+    suspend fun countAll(): Int
+}
+
+@Dao
+interface PeerDao {
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(peer: PeerEntity)
+
+    @Query("SELECT * FROM peers WHERE deviceId = :deviceId")
+    suspend fun find(deviceId: String): PeerEntity?
+
+    @Query("UPDATE peers SET online = :online, lastSeenAt = :at WHERE deviceId = :deviceId")
+    suspend fun markOnline(deviceId: String, online: Boolean, at: Long)
+
+    @Query("UPDATE peers SET online = 0")
+    suspend fun markAllOffline()
+}

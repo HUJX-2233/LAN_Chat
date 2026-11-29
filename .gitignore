@@ -1,0 +1,26 @@
+# Gradle
+.gradle/
+build/
+*/build/
+local.properties
+
+# 本机 adb 脚本（含绝对路径，不入库）
+tools/
+
+# IDE
+.idea/
+*.iml
+.DS_Store
+
+# JVM / Kotlin 崩溃与临时文件
+hs_err_pid*.log
+replay_pid*.log
+.kotlin/
+
+# Android
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.keystore
