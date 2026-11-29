@@ -30,10 +30,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * 单对端会话状态机：序号分配、发送、ACK、重传退避、去重、心跳与在线判定。
  *
- * 线程模型：所有协程跑在构造时传入 scope 的上下文中（生产为 IO 调度器）；
+ * 线程模型：所有协程跑在构造时传入 scope 的上下文中（**必须传 IO 调度器**，本类不做主线程 IO）；
  * 对外只通过 [online] 与 ChatStore 的数据流与 UI 通信，回调里不改 UI 状态。
  *
+ * 资源归属：传入的 [transport] 由本类接管，[close] 会一并关闭它；一个 Transport 只能给一个 PeerLink。
+ *
  * 错误策略：解析失败丢弃；网络发送失败吞掉并计入重传；只有 [send] 的参数校验会抛异常。
+ * 事件日志通过 [logger] 输出（send/recv/ack/retry/heartbeat 五类），协议层不依赖 Android。
  */
 class PeerLink(
     val convId: String,
@@ -68,13 +71,24 @@ class PeerLink(
     private val started = AtomicBoolean(false)
     private val closed = AtomicBoolean(false)
 
+    @Volatile
     private var lastReceivedAt: Long = clock.elapsed()
-    private var peerHelloReceived = false
+
+    @Volatile
+    private var lastHelloReplyAt: Long = Long.MIN_VALUE / 2
+
     private var lastResendAllAt: Long = Long.MIN_VALUE / 2
     private var cooldownPullScheduled = false
 
     /** HELLO 携带对方设备名时回调，用于更新会话标题。 */
     var onPeerName: ((String) -> Unit)? = null
+
+    /** 链路事件日志出口；app 层接到 Logcat，测试可断言，协议层不依赖 Android。 */
+    var logger: ((String) -> Unit)? = null
+
+    private fun log(event: String, detail: String = "") {
+        logger?.invoke("[PeerLink][" + convId + "] " + event + (if (detail.isEmpty()) "" else " " + detail))
+    }
 
     val isStarted: Boolean get() = started.get()
 
@@ -110,13 +124,14 @@ class PeerLink(
         require(FrameCodec.encode(Frame.data(deviceId, msgId, Long.MAX_VALUE, body, ts)) != null) {
             "消息过长，超出单包上限（" + Protocol.MAX_PACKET_BYTES + " 字节）"
         }
-        val seq = store.nextSeq(convId)
-        store.saveOutgoing(msgId = msgId, convId = convId, seq = seq, body = body, ts = ts)
+        // 取号 + 落库同一事务：中间崩溃不会烧号，也不会留下"有号无消息"的空洞。
+        val saved = store.appendOutgoing(msgId = msgId, convId = convId, body = body, ts = ts)
+        log("send", "msgId=" + msgId + " seq=" + saved.seq)
 
         mutex.withLock {
             pending[msgId] = Pending(
                 msgId = msgId,
-                seq = seq,
+                seq = saved.seq,
                 body = body,
                 attempts = 0,
                 nextRetryAt = clock.elapsed(),
@@ -177,13 +192,19 @@ class PeerLink(
     private suspend fun handleFrame(frame: Frame) {
         if (frame.from == deviceId) return // 忽略本机回环
         lastReceivedAt = clock.elapsed()
-        if (_online.value.not()) _online.value = true
+        if (_online.value.not()) {
+            _online.value = true
+            log("heartbeat", "online")
+        }
 
         when (frame.type) {
             FrameType.HELLO -> {
                 frame.name?.let { name -> onPeerName?.invoke(name) }
-                if (!peerHelloReceived) {
-                    peerHelloReceived = true
+                // 对端重启后我方上次已回过 HELLO，不能因此就不再回：带冷却地"每条 HELLO 都回"，
+                // 否则对端永远拿不到我方设备名。
+                val now = clock.elapsed()
+                if (now - lastHelloReplyAt >= config.helloReplyCooldownMs) {
+                    lastHelloReplyAt = now
                     sendHello()
                 }
             }
@@ -197,6 +218,7 @@ class PeerLink(
                 val body = frame.body
                 if (msgId != null && body != null) {
                     // 先去重落库（事务提交），再回 ACK：ACK 的语义是"我已持久化"。
+                    // 去重只按 msgId，false 恒等于"重复"，所以此时回 ACK 仍然成立。
                     store.saveIncomingIfAbsent(
                         msgId = msgId,
                         convId = convId,
@@ -205,7 +227,9 @@ class PeerLink(
                         tsSent = frame.ts,
                         tsReceived = clock.now(),
                     )
+                    log("recv", "msgId=" + msgId + " seq=" + frame.seq)
                     sendFrame(Frame.ack(deviceId, msgId, clock.now()))
+                    log("ack-sent", "msgId=" + msgId)
                 }
             }
 
@@ -221,6 +245,7 @@ class PeerLink(
 
     private suspend fun onAck(msgId: String) {
         val entry = mutex.withLock { pending.remove(msgId) } ?: return
+        log("ack", "msgId=" + msgId + " attempts=" + entry.attempts)
         store.updateStatus(msgId, MessageStatus.ACKED, entry.attempts)
         signal.trySend(Unit)
     }
@@ -308,6 +333,10 @@ class PeerLink(
             true
         }
         if (!kept) return
+        log(
+            if (attempts <= 1) "send" else "retry",
+            "msgId=" + entry.msgId + " attempt=" + attempts + " seq=" + entry.seq,
+        )
         store.updateStatus(
             msgId = entry.msgId,
             status = if (attempts <= 1) MessageStatus.SENT else MessageStatus.RETRYING,
@@ -324,6 +353,7 @@ class PeerLink(
             val silentFor = clock.elapsed() - lastReceivedAt
             if (_online.value && silentFor > config.offlineAfterMs) {
                 _online.value = false
+                log("heartbeat", "offline silentFor=" + silentFor + "ms")
             }
         }
     }

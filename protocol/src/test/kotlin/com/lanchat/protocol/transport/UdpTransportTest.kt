@@ -23,4 +23,17 @@ class UdpTransportTest {
             first.close()
         }
     }
+
+    @Test(timeout = 10_000)
+    fun 关闭后可重新绑定同一端口(): Unit = runBlocking {
+        val first = UdpTransport.open(port = 0)
+        val port = first.localPort
+        first.close()
+        val second = UdpTransport.open(port = port)
+        try {
+            org.junit.Assert.assertEquals(port, second.localPort)
+        } finally {
+            second.close()
+        }
+    }
 }

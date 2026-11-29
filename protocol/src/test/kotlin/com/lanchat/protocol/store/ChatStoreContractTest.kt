@@ -70,6 +70,16 @@ class ChatStoreContractTest {
     }
 
     @Test(timeout = 10_000)
+    fun 取号与落库同一事务返回连续序号() = runBlocking {
+        val store = store()
+        val first = store.appendOutgoing("m-a", CONV, "第一条", 1_000)
+        val second = store.appendOutgoing("m-b", CONV, "第二条", 2_000)
+        assertEquals(1L, first.seq)
+        assertEquals(2L, second.seq)
+        assertEquals(2, store.pendingOutgoing(CONV).size)
+    }
+
+    @Test(timeout = 10_000)
     fun pendingOutgoing只返回未确认出站消息() = runBlocking {
         val store = store()
         val seq1 = store.nextSeq(CONV)

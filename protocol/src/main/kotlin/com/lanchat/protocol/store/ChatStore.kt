@@ -28,6 +28,12 @@ interface ChatStore {
     /** 先落库再发包：写一条 PENDING 的出站消息。 */
     suspend fun saveOutgoing(msgId: String, convId: String, seq: Long, body: String, ts: Long): ChatMessage
 
+    /**
+     * 取号 + 落库在**同一个事务**内完成（development.md §5 的第一处原子边界）。
+     * 发送路径必须用它，避免 nextSeq 与 saveOutgoing 之间崩溃产生空号。
+     */
+    suspend fun appendOutgoing(msgId: String, convId: String, body: String, ts: Long): ChatMessage
+
     /** 改状态与重试次数；ACKED 为终态，实现须拒绝将其改回其他状态。 */
     suspend fun updateStatus(msgId: String, status: MessageStatus, attempts: Int)
 

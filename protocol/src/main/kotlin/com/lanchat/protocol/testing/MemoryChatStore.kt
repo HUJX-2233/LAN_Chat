@@ -68,6 +68,26 @@ class MemoryChatStore : ChatStore {
             message
         }
 
+    override suspend fun appendOutgoing(msgId: String, convId: String, body: String, ts: Long): ChatMessage =
+        mutex.withLock {
+            val conv = conversations[convId] ?: error("conversation not found: " + convId)
+            val seq = conv.lastSeq + 1
+            val message = ChatMessage(
+                msgId = msgId,
+                convId = convId,
+                seq = seq,
+                body = body,
+                tsSent = ts,
+                tsReceived = System.currentTimeMillis(),
+                outgoing = true,
+                status = MessageStatus.PENDING,
+            )
+            conversations[convId] = conv.copy(lastSeq = seq, lastMsgAt = maxOf(conv.lastMsgAt, ts))
+            messages[msgId] = message
+            bump()
+            message
+        }
+
     override suspend fun updateStatus(msgId: String, status: MessageStatus, attempts: Int) = mutex.withLock {
         val current = messages[msgId] ?: return@withLock
         if (current.status.isTerminal && !status.isTerminal) return@withLock

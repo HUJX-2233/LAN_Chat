@@ -92,6 +92,8 @@ class UdpTransport private constructor(
                 throw e
             } catch (_: SocketException) {
                 if (socket.isClosed) return
+                // 非关闭原因的错误（如瞬时资源不足）退避一下，避免 receive 立刻失败导致忙等。
+                delay(50)
             } catch (_: Exception) {
                 // 单个坏包不终止收包循环
             }
