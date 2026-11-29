@@ -86,7 +86,15 @@ fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit) {
                     Text(error!!, fontSize = 11.sp, color = Color(0xFFB3261E))
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("设备名、端口与弱网设置在下次建立连接时生效。", fontSize = 10.sp, color = TextMuted)
+                Text(
+                    if (BuildConfig.FAULT_INJECTION) {
+                        "设备名、端口与弱网设置在下次建立连接时生效。"
+                    } else {
+                        "设备名与端口在下次建立连接时生效。"
+                    },
+                    fontSize = 10.sp,
+                    color = TextMuted,
+                )
             }
         },
         confirmButton = {
