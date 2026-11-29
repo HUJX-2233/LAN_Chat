@@ -45,6 +45,14 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
     fun observe(convId: String): Flow<List<MessageEntity>>
 
+    /** 只取最近 limit 条：先按倒序截断，再交给上层按升序展示（E-04）。 */
+    @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit) ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    fun observeRecent(convId: String, limit: Int): Flow<List<MessageEntity>>
+
+    /** 早于 beforeSeq 的最近 limit 条，用于上翻加载更早历史。 */
+    @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId AND seq < :beforeSeq ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit) ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    suspend fun before(convId: String, beforeSeq: Long, limit: Int): List<MessageEntity>
+
     @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
     suspend fun list(convId: String): List<MessageEntity>
 

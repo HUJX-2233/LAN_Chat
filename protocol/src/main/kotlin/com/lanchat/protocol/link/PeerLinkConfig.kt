@@ -13,6 +13,15 @@ data class PeerLinkConfig(
     val resendAllCooldownMs: Long = 1_000,
     /** 收到 HELLO 时回 HELLO 的最小间隔：对端重启后也能重新拿到我方设备名。 */
     val helloReplyCooldownMs: Long = 2_000,
+    /**
+     * 内存中在途消息的容量上限（R-010/R-110）。
+     * 超出部分不丢：消息已落库，留在 PENDING，调度协程有空位时再按 seq 顺序捞回。
+     */
+    val maxPending: Int = 200,
+    /** 单轮最多发送多少条，避免积压时一次性打出成百上千个包。 */
+    val maxBatchPerRound: Int = 20,
+    /** 一轮打满后到下一轮的间隔：给对端收包队列留出消费时间（R-113/R-115）。 */
+    val batchPacingMs: Long = 50,
 ) {
     /**
      * [attempts] 为第几次发送（从 1 开始），返回下一次重发前的等待毫秒。
@@ -27,5 +36,9 @@ data class PeerLinkConfig(
         require(heartbeatMs > 0) { "heartbeatMs 必须为正" }
         require(offlineAfterMs >= heartbeatMs) { "offlineAfterMs 不应小于心跳周期" }
         require(resendAllCooldownMs >= 0) { "resendAllCooldownMs 不能为负" }
+        require(maxPending > 0) { "maxPending 必须为正" }
+        require(maxBatchPerRound in 1..maxPending) {
+            "maxBatchPerRound 必须在 1..maxPending 之间"
+        }
     }
 }

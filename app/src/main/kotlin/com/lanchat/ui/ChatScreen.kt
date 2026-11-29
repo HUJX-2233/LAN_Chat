@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +64,8 @@ import com.lanchat.ui.theme.TextMuted
 import com.lanchat.ui.theme.TextPrimary
 import com.lanchat.ui.theme.TextSecondary
 
+private const val LOAD_OLDER_THRESHOLD = 8
+
 /**
  * 聊天页（UI 原型第 2、3 屏）：四态尾标、离线横幅、300 字计数、长文本不撑破气泡。
  * 消息顺序由数据层保证，这里不排序（review.md §3.5）。
@@ -72,6 +75,8 @@ fun ChatScreen(
     header: ChatHeaderUi,
     messages: List<MessageUi>,
     connected: Boolean = true,
+    hasMore: Boolean = false,
+    onLoadOlder: () -> Unit = {},
     onReconnect: () -> Unit = {},
     onBack: () -> Unit,
     onSend: (String) -> Unit,
@@ -81,7 +86,9 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val charCount = remember(draft) { draft.codePointCount(0, draft.length) }
 
-    LaunchedEffect(messages.size) {
+    // 只在"新增了最新的消息"时滚到底部；加载更早历史导致的条数增加不能把用户拽走。
+    val latestMsgId = messages.lastOrNull()?.msgId
+    LaunchedEffect(latestMsgId) {
         if (messages.isEmpty()) return@LaunchedEffect
         val info = listState.layoutInfo
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -90,6 +97,13 @@ fun ChatScreen(
         if (firstComposition || lastVisible >= messages.size - 2) {
             listState.animateScrollToItem(messages.size - 1)
         }
+    }
+
+    // 滚到顶部附近时加载更早一页，保证千条历史不全量加载（E-04）。
+    LaunchedEffect(listState, messages.size, hasMore) {
+        if (!hasMore || messages.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.firstVisibleItemIndex }
+            .collect { first -> if (first <= LOAD_OLDER_THRESHOLD) onLoadOlder() }
     }
 
     Column(Modifier.fillMaxSize().background(ScreenBg)) {
@@ -112,7 +126,6 @@ fun ChatScreen(
                 MessageRow(message = message, peerName = header.peerName, onResend = onResend)
             }
         }
-
         InputBar(
             draft = draft,
             charCount = charCount,

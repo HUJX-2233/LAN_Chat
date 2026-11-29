@@ -133,6 +133,22 @@ class MemoryChatStore : ChatStore {
     override fun observeMessages(convId: String): Flow<List<ChatMessage>> =
         revision.map { messages.values.filter { it.convId == convId }.sortedWith(MessageOrder.COMPARATOR) }
 
+    override fun observeRecentMessages(convId: String, limit: Int): Flow<List<ChatMessage>> =
+        revision.map {
+            messages.values
+                .filter { it.convId == convId }
+                .sortedWith(MessageOrder.COMPARATOR)
+                .takeLast(limit)
+        }
+
+    override suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int): List<ChatMessage> =
+        mutex.withLock {
+            messages.values
+                .filter { it.convId == convId && it.seq < beforeSeq }
+                .sortedWith(MessageOrder.COMPARATOR)
+                .takeLast(limit)
+        }
+
     override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
         revision.map { messages.values.filter { it.convId == convId }.maxWithOrNull(MessageOrder.COMPARATOR) }
 

@@ -8,6 +8,7 @@ import com.lanchat.link.ChatController
 import com.lanchat.link.EngineStatus
 import com.lanchat.protocol.model.ChatMessage
 import com.lanchat.protocol.model.Conversation
+import com.lanchat.protocol.model.MessageOrder
 import com.lanchat.service.ChatService
 import com.lanchat.ui.model.ConversationUi
 import com.lanchat.ui.model.MessageUi
@@ -17,10 +18,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -58,19 +61,63 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
 
     private val selectedConv = MutableStateFlow<String?>(null)
 
-    /** 当前聊天页的消息；由 [selectConversation] 切换，不在组合期改状态。 */
-    val messages: StateFlow<List<MessageUi>> = selectedConv
-        .flatMapLatest { convId ->
-            if (convId == null) {
-                flowOf(emptyList())
-            } else {
-                controller.messages(convId).map { list -> list.map { it.toUi() } }
+    /** 当前已加载到的最早 seq；上翻加载更早历史后前移。 */
+    private val earliestLoaded = MutableStateFlow<Long?>(null)
+
+    private val olderLoaded = MutableStateFlow<List<ChatMessage>>(emptyList())
+
+    /** 当前聊天页的消息：首屏只订阅最近一页，更早的历史由 [loadOlder] 追加（E-04）。 */
+    private val recentMessages: Flow<List<ChatMessage>> = selectedConv.flatMapLatest { convId: String? ->
+        if (convId == null) {
+            flowOf(emptyList())
+        } else {
+            controller.recentMessages(convId).onEach { recent: List<ChatMessage> ->
+                // 记录当前页最早 seq，作为上翻请求的游标。
+                if (olderLoaded.value.isEmpty()) earliestLoaded.value = recent.firstOrNull()?.seq
             }
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    }
+
+    val messages: StateFlow<List<MessageUi>> = combine(
+        recentMessages,
+        olderLoaded,
+    ) { recent: List<ChatMessage>, older: List<ChatMessage> ->
+        (older + recent).distinctBy { it.msgId }.sortedWith(MessageOrder.COMPARATOR).map { it.toUi() }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 是否还有更早的历史可加载。 */
+    private val _hasMore = MutableStateFlow(false)
+    val hasMore: StateFlow<Boolean> = _hasMore.asStateFlow()
+
+    private var loadingOlder = false
 
     fun selectConversation(convId: String) {
         selectedConv.value = convId
+        olderLoaded.value = emptyList()
+        earliestLoaded.value = null
+        _hasMore.value = true
+    }
+
+    /** 上翻到顶时加载更早的一页；没有更多或正在加载时是空操作。 */
+    fun loadOlder() {
+        val convId = selectedConv.value ?: return
+        val cursor = earliestLoaded.value ?: return
+        if (loadingOlder || !_hasMore.value) return
+        loadingOlder = true
+        viewModelScope.launch {
+            try {
+                val page = controller.messagesBefore(convId, cursor)
+                if (page.isEmpty()) {
+                    _hasMore.value = false
+                } else {
+                    earliestLoaded.value = page.first().seq
+                    olderLoaded.value = (page + olderLoaded.value).sortedWith(MessageOrder.COMPARATOR)
+                    if (page.size < ChatController.DEFAULT_PAGE_SIZE) _hasMore.value = false
+                }
+            } finally {
+                loadingOlder = false
+            }
+        }
     }
 
     fun ensureConnected(convId: String) {

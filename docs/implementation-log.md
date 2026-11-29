@@ -121,6 +121,28 @@
 | 端口占用 | 服务恢复失败会 `stopSelf()`，不会留下一个"通知写着已连接、实际没链路"的僵尸服务 |
 | 权限降级 | Android 13+ 未授权时 `startForeground` 仍可执行，仅通知不可见；UI 用 Compose 可观察状态显示降级横幅 |
 
+### M5 · W5 门禁 G4（边界收敛）
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `PeerLinkConfig` 增 `maxPending` / `maxBatchPerRound` / `batchPacingMs`；`PeerLink` 实现发送窗口 + 空位回捞 + 单轮批量；`ChatStore` 增 `observeRecentMessages` / `messagesBefore`；聊天页改分页加载 |
+| 单测 | **57 个全绿**（protocol 50 + app 7）；新增 `PeerLinkBoundaryTest` 13 例、合同分页 2 例 |
+| 1000 条历史 | 宿主对端灌 1000 条，约 8 秒内全部入库并回 ACK；库内 `COUNT=1000 / DISTINCT seq=1000 / seq 1..1000 无空洞 / 入站全部 ACKED` |
+| 首屏分页 | 进聊天页只加载最近 50 条（首条 #951），上翻逐页追加，可一路翻到 #1 |
+| 滚动性能 | 上翻到最早一条全过程 **无 ANR、无 Crash**；列表用稳定 key，不重排 |
+| 积压窗口 | `maxPending=5` 时第 6 条起留在库里，对端恢复应答后由 `refillFromStoreIfNeeded()` 按 seq 捞回并全部 ACKED（有自动化用例） |
+| 门禁结论 | **G4 通过（自动化 + 模拟器口径）**；F 组剩余项（F-03 飞行模式、F-04 对端卸载）待真机/现场复测 |
+
+#### M5 实现要点
+
+| 点 | 说明 |
+|---|---|
+| 发送窗口 | `pending` 超过 `maxPending` 时不丢消息：消息已落库，留在 PENDING，等窗口有空位再捞回 |
+| 空位回捞 | 只在确有溢出时读 `pendingOutgoing`，正常路径零额外查询 |
+| 单轮批量 | 每轮最多 `maxBatchPerRound` 条；打满一轮后 `batchPacingMs` 停顿，避免对端收包队列被突发打爆 |
+| 分页 | 首屏 `observeRecentMessages(50)`，上翻 `messagesBefore(beforeSeq)`；`earliestLoaded` 作为游标，取回不足一页即判定到头 |
+| 滚动锚点 | 自动滚到底改为跟随"最新消息 msgId"变化，加载更早历史不会把用户从历史里拽走 |
+
 ### 环境问题（续）
 
 ### E-004 · 用 adb 给输入框打中文
@@ -209,9 +231,9 @@
 
 | 编号 | 内容 | 处置 |
 |---|---|---|
-| R-010 | pending 无上限、全量补发无批量上限 | M5 边界收敛时加单轮上限 |
-| R-011 | 会话标识为 `peer@ip:port`，对端换 IP 会分裂 | M5/M6 评估按 deviceId 合并 |
-| R-018 | 消息查询无分页，千条全量加载 | M5 性能用例时加 limit/翻页 |
+| R-010 | pending 无上限、全量补发无批量上限 | **已修复**（M5）：`maxPending` 发送窗口 + `maxBatchPerRound` 单轮上限 + 空位回捞 |
+| R-011 | 会话标识为 `peer@ip:port`，对端换 IP 会分裂 | M6 评估按 deviceId 合并 |
+| R-018 | 消息查询无分页，千条全量加载 | **已修复**（M5）：`observeRecentMessages` / `messagesBefore` + UI 上翻分页 |
 | R-020 | 未校验来源 deviceId，局域网可注入 | design 范围外，写入报告"无认证"威胁模型 |
 | R-023 | 中文文案硬编码 | M6 统一抽到 strings.xml |
 | R-024 | `ChatController`/`ViewModel` 无用例 | M5 补 app 层用例（Robolectric 或抽纯函数） |
@@ -239,6 +261,8 @@
 
 1. ~~M3：四态 UI 与重试次数联动真实状态~~（已完成，G2 通过）；
 2. ~~M4：前台服务 + 常驻通知 + 进程重启自动续传 + 在线状态~~（已完成，G3 通过；`peers` 表实装仍待做）；
-3. M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动、pending 上限、会话合并）；
+3. ~~M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动、pending 上限）~~（已完成，G4 通过）；
 4. M6：全量回归、文档定稿、Release 包与演示脚本、文案抽资源、instrumentation 用例；
-5. 真机验证：G1/G3 的"两真机"证据仍缺，答辩前必须补测（I-07）。
+5. 剩余评审项：`peers` 表实装、按 deviceId 合并会话（R-011）、文案抽 `strings.xml`（R-023）、`ChatController`/ViewModel 用例（R-024）；
+6. F 组未覆盖：F-03 飞行模式切换、F-04 对端卸载长期离线，须在真机/现场补测；
+7. 真机验证：G1/G3 的"两真机"证据仍缺，答辩前必须补测（I-07）。

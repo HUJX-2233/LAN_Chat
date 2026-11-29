@@ -87,6 +87,7 @@ fun LanChatRoot(notificationDenied: Boolean = false) {
         ) { entry ->
             val convId = entry.arguments?.getString("convId").orEmpty()
             val messages by vm.messages.collectAsStateWithLifecycle()
+            val hasMore by vm.hasMore.collectAsStateWithLifecycle()
             val conversation by remember(convId) { vm.conversation(convId) }
                 .collectAsStateWithLifecycle(initialValue = null)
             val connected = activeConvId == convId
@@ -104,6 +105,8 @@ fun LanChatRoot(notificationDenied: Boolean = false) {
                 ),
                 messages = messages,
                 connected = connected,
+                hasMore = hasMore,
+                onLoadOlder = { vm.loadOlder() },
                 onReconnect = { vm.ensureConnected(convId) },
                 onBack = { nav.popBackStack() },
                 onSend = { text ->

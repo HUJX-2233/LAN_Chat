@@ -59,6 +59,15 @@ interface ChatStore {
 
     fun observeMessages(convId: String): Flow<List<ChatMessage>>
 
+    /**
+     * 只观察会话最近 [limit] 条消息（按 [com.lanchat.protocol.model.MessageOrder] 升序）。
+     * 千条历史不能一次全量加载（R-018/E-04）；更早的消息由 UI 上翻时再用 [messagesBefore] 取。
+     */
+    fun observeRecentMessages(convId: String, limit: Int): Flow<List<ChatMessage>>
+
+    /** 早于 [beforeSeq] 的最近 [limit] 条消息（升序），供上翻加载更早历史。 */
+    suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int): List<ChatMessage>
+
     /** 会话最后一条消息，供会话列表预览，避免为每行加载全部历史。 */
     fun observeLastMessage(convId: String): Flow<ChatMessage?>
 

@@ -80,6 +80,9 @@ class PeerLink(
     private var lastResendAllAt: Long = Long.MIN_VALUE / 2
     private var cooldownPullScheduled = false
 
+    /** 有消息因 [PeerLinkConfig.maxPending] 上限留在库里未进入内存队列，调度循环需回捞。 */
+    private var pendingOverflow = false
+
     /** HELLO 携带对方设备名时回调，用于更新会话标题。 */
     var onPeerName: ((String) -> Unit)? = null
 
@@ -90,7 +93,8 @@ class PeerLink(
         logger?.invoke("[PeerLink][" + convId + "] " + event + (if (detail.isEmpty()) "" else " " + detail))
     }
 
-    val isStarted: Boolean get() = started.get()
+    /** 链路是否在运行：close 之后为 false，便于调用方与测试判断生命周期。 */
+    val isStarted: Boolean get() = started.get() && !closed.get()
 
     /** 启动收包、心跳、续传；重复调用无副作用。 */
     fun start() {
@@ -128,16 +132,24 @@ class PeerLink(
         val saved = store.appendOutgoing(msgId = msgId, convId = convId, body = body, ts = ts)
         log("send", "msgId=" + msgId + " seq=" + saved.seq)
 
-        mutex.withLock {
-            pending[msgId] = Pending(
-                msgId = msgId,
-                seq = saved.seq,
-                body = body,
-                attempts = 0,
-                nextRetryAt = clock.elapsed(),
-            )
+        val admitted = mutex.withLock {
+            if (pending.size >= config.maxPending) {
+                // 容量满：消息已在库里（PENDING），等调度协程腾出空位再按 seq 顺序捞回，不丢失。
+                pendingOverflow = true
+                log("overflow", "msgId=" + msgId + " pending=" + pending.size)
+                false
+            } else {
+                pending[msgId] = Pending(
+                    msgId = msgId,
+                    seq = saved.seq,
+                    body = body,
+                    attempts = 0,
+                    nextRetryAt = clock.elapsed(),
+                )
+                true
+            }
         }
-        signal.trySend(Unit)
+        if (admitted) signal.trySend(Unit)
         return msgId
     }
 
@@ -286,9 +298,13 @@ class PeerLink(
 
     private suspend fun schedulerLoop() {
         while (currentCoroutineContext().isActive) {
+            refillFromStoreIfNeeded()
             val now = clock.elapsed()
             val due = mutex.withLock {
-                pending.values.filter { it.nextRetryAt <= now }.map { it.msgId }
+                pending.values
+                    .filter { it.nextRetryAt <= now }
+                    .take(config.maxBatchPerRound)
+                    .map { it.msgId }
             }
             if (due.isEmpty()) {
                 val nextAt = mutex.withLock { pending.values.minOfOrNull { it.nextRetryAt } }
@@ -300,6 +316,42 @@ class PeerLink(
                 val entry = mutex.withLock { pending[msgId] } ?: continue
                 transmit(entry)
             }
+            if (due.size >= config.maxBatchPerRound) {
+                // 打满一轮：停一下再继续，避免对端收包队列被突发打爆（R-113/R-115）。
+                delay(config.batchPacingMs)
+            }
+        }
+    }
+
+    /**
+     * 内存队列有空位时，把库里仍在 PENDING/未确认的消息按 seq 顺序捞回来（R-010）。
+     * 捞回的是库里已有行，不会重复落库，也不会改变 seq。
+     */
+    private suspend fun refillFromStoreIfNeeded() {
+        val needsRefill = mutex.withLock { pendingOverflow && pending.size < config.maxPending }
+        if (!needsRefill) return
+        // 只在确实有溢出时才读库，正常路径不产生额外查询。
+        val backlog = store.pendingOutgoing(convId)
+        var added = 0
+        mutex.withLock {
+            for (message in backlog) {
+                if (pending.size >= config.maxPending) break
+                if (pending.containsKey(message.msgId)) continue
+                pending[message.msgId] = Pending(
+                    msgId = message.msgId,
+                    seq = message.seq,
+                    body = message.body,
+                    attempts = message.attempts,
+                    nextRetryAt = clock.elapsed(),
+                )
+                added++
+            }
+            // 队列仍有空位说明已全部捞完；否则库里还有没进队列的行。
+            pendingOverflow = backlog.any { !pending.containsKey(it.msgId) }
+        }
+        if (added > 0) {
+            log("refill", "count=" + added + " pending=" + mutex.withLock { pending.size })
+            signal.trySend(Unit)
         }
     }
 
@@ -361,8 +413,13 @@ class PeerLink(
     private suspend fun resumePending() {
         val list = store.pendingOutgoing(convId)
         if (list.isEmpty()) return
-        mutex.withLock {
+        val deferred = mutex.withLock {
+            var deferredCount = 0
             list.forEach { message ->
+                if (pending.size >= config.maxPending) {
+                    deferredCount++
+                    return@forEach
+                }
                 pending[message.msgId] = Pending(
                     msgId = message.msgId,
                     seq = message.seq,
@@ -371,7 +428,10 @@ class PeerLink(
                     nextRetryAt = clock.elapsed(),
                 )
             }
+            deferredCount > 0
         }
+        // 启动时积压超过上限：剩下的留在库里，调度循环腾出空位后由 refill 捞回。
+        if (deferred) pendingOverflow = true
         signal.trySend(Unit)
     }
 

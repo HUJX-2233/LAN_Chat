@@ -5,6 +5,7 @@ import com.lanchat.protocol.testing.MemoryChatStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -91,6 +92,46 @@ class ChatStoreContractTest {
         val pending = store.pendingOutgoing(CONV)
         assertEquals(listOf("out-1"), pending.map { it.msgId })
         assertNotEquals(seq1, seq2)
+    }
+
+    @Test(timeout = 20_000)
+    fun 最近N条只返回尾部且保持升序() = runBlocking {
+        val store = store()
+        repeat(1000) { index ->
+            val seq = index + 1L
+            store.saveIncomingIfAbsent("m-" + seq, CONV, seq, "第 " + seq + " 条", seq, seq)
+        }
+
+        val recent = store.observeRecentMessages(CONV, 50).first()
+        assertEquals("只应加载最近 50 条", 50, recent.size)
+        assertEquals("必须是最新的尾部", 951L, recent.first().seq)
+        assertEquals(1000L, recent.last().seq)
+        assertEquals("升序返回", (951L..1000L).toList(), recent.map { it.seq })
+    }
+
+    @Test(timeout = 20_000)
+    fun 上翻加载更早历史不重不漏() = runBlocking {
+        val store = store()
+        repeat(1000) { index ->
+            val seq = index + 1L
+            store.saveIncomingIfAbsent("m-" + seq, CONV, seq, "第 " + seq + " 条", seq, seq)
+        }
+
+        val page1 = store.messagesBefore(CONV, beforeSeq = 1001, limit = 50)
+        assertEquals(50, page1.size)
+        assertEquals(1000L, page1.last().seq)
+
+        val page2 = store.messagesBefore(CONV, beforeSeq = page1.first().seq, limit = 50)
+        assertEquals(50, page2.size)
+        assertEquals("第二页应紧接第一页之前", 950L, page2.last().seq)
+
+        val page1Ids = page1.map { it.msgId }.toSet()
+        val overlap = page2.count { it.msgId in page1Ids }
+        assertEquals("两页不得重叠", 0, overlap)
+
+        val earliest = store.messagesBefore(CONV, beforeSeq = 51, limit = 100)
+        assertEquals(50, earliest.size)
+        assertEquals("最早一页不应越界", 1L, earliest.first().seq)
     }
 
     companion object {

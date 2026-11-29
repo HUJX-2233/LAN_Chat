@@ -66,6 +66,14 @@ class ChatController(
 
     fun messages(convId: String): Flow<List<ChatMessage>> = store.observeMessages(convId)
 
+    /** 聊天页默认只订阅最近一屏多一点的历史，千条会话不会全量加载（E-04/R-018）。 */
+    fun recentMessages(convId: String, limit: Int = DEFAULT_PAGE_SIZE): Flow<List<ChatMessage>> =
+        store.observeRecentMessages(convId, limit)
+
+    /** 上翻加载更早历史。 */
+    suspend fun messagesBefore(convId: String, beforeSeq: Long, limit: Int = DEFAULT_PAGE_SIZE): List<ChatMessage> =
+        store.messagesBefore(convId, beforeSeq, limit)
+
     fun lastMessage(convId: String): Flow<ChatMessage?> = store.observeLastMessage(convId)
 
     /**
@@ -182,6 +190,9 @@ class ChatController(
 
     companion object {
         const val TAG = "LANChat/Link"
+
+        /** 聊天页单页消息条数：首屏与上翻分页共用。 */
+        const val DEFAULT_PAGE_SIZE = 50
     }
 
     /** 主动断开：UI 退出、切换对端时调用。 */
