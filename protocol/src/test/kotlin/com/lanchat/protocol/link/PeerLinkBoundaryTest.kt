@@ -61,7 +61,12 @@ class PeerLinkBoundaryTest {
 
         /** 把一帧当作对端发来的包投递给本端链路。 */
         fun inject(frame: Frame) {
-            flow.tryEmit(Datagram(requireNotNull(FrameCodec.encode(frame)), "device-b", 50001))
+            injectFrom(frame, host = "device-b", port = 50001)
+        }
+
+        /** 指定来源地址投递，用于验证来源校验（R-210）。 */
+        fun injectFrom(frame: Frame, host: String, port: Int) {
+            flow.tryEmit(Datagram(requireNotNull(FrameCodec.encode(frame)), host, port))
         }
 
         fun dataFrames(): List<Pair<Frame, Long>> = sent.filter { it.first.type == FrameType.DATA }
@@ -69,7 +74,7 @@ class PeerLinkBoundaryTest {
 
     private suspend fun harness(
         scope: TestScope,
-        config: PeerLinkConfig = PeerLinkConfig(),
+        config: PeerLinkConfig = PeerLinkConfig(verifySource = false),
         transport: Transport = NullTransport(),
     ): Pair<PeerLink, ChatStore> {
         val store = MemoryChatStore()
@@ -197,7 +202,7 @@ class PeerLinkBoundaryTest {
                 .mapNotNull { it.first.msgId }
                 .filter { acked.add(it) }
             newlySent.forEach { msgId ->
-                transport.inject(Frame.ack("device-b", msgId, 0L))
+                transport.injectFrom(Frame.ack("device-b", msgId, 0L), host = "127.0.0.1", port = 50001)
             }
             if (newlySent.isNotEmpty()) {
                 advanceTimeBy(10)
@@ -284,6 +289,55 @@ class PeerLinkBoundaryTest {
         link.resendNow(second)
         runCurrent()
         assertEquals("未发出过的消息不应被催出额外的包", 1, transport.dataFrames().size)
+        link.close()
+    }
+
+    // ---------------------------------------------------------------- 来源校验
+
+    @Test
+    fun r210_开启来源校验时来自其他主机的包被丢弃() = runTest {
+        val transport = RecordingTransport(testScheduler)
+        val (link, store) = harness(this, PeerLinkConfig(verifySource = true), transport)
+
+        // 本会话对端是 127.0.0.1:50001；伪造一条来自 192.168.1.99:50001 的数据。
+        val forged = Frame.data("attacker", "evil-1", 1L, "内网注入", 0L)
+        transport.injectFrom(forged, host = "192.168.1.99", port = 50001)
+        advanceTimeBy(100)
+        runCurrent()
+
+        assertEquals("外来主机的消息不得落库", 0, store.messages(CONV).size)
+        assertTrue(
+            "外来包不应触发任何发包（含 ACK）",
+            transport.sent.none { it.first.type == FrameType.ACK },
+        )
+        link.close()
+    }
+
+    @Test
+    fun r210_开启来源校验时端口不符的包被丢弃() = runTest {
+        val transport = RecordingTransport(testScheduler)
+        val (link, store) = harness(this, PeerLinkConfig(verifySource = true), transport)
+
+        val wrongPort = Frame.data("device-b", "wrong-port", 1L, "端口不符", 0L)
+        transport.injectFrom(wrongPort, host = "127.0.0.1", port = 59999)
+        advanceTimeBy(100)
+        runCurrent()
+
+        assertEquals(0, store.messages(CONV).size)
+        link.close()
+    }
+
+    @Test
+    fun r210_来源匹配时正常落库并回ACK() = runTest {
+        val transport = RecordingTransport(testScheduler)
+        val (link, store) = harness(this, PeerLinkConfig(verifySource = true), transport)
+
+        transport.injectFrom(Frame.data("device-b", "good-1", 1L, "合法对端", 0L), host = "127.0.0.1", port = 50001)
+        advanceTimeBy(100)
+        runCurrent()
+
+        assertEquals(1, store.messages(CONV).size)
+        assertEquals(1, transport.sent.count { it.first.type == FrameType.ACK })
         link.close()
     }
 

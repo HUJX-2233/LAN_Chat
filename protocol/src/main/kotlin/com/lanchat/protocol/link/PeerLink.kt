@@ -7,6 +7,7 @@ import com.lanchat.protocol.Protocol
 import com.lanchat.protocol.model.MessageStatus
 import com.lanchat.protocol.store.ChatStore
 import com.lanchat.protocol.time.Clock
+import com.lanchat.protocol.transport.Datagram
 import com.lanchat.protocol.transport.Transport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
@@ -185,6 +186,11 @@ class PeerLink(
             try {
                 transport.incoming.collect { datagram ->
                     try {
+                        // 只接受来自已配置对端的包（R-210）：固定端口下否则内网任意主机都能注入消息。
+                        if (!isFromPeer(datagram)) {
+                            log("drop-foreign", "from=" + datagram.host + ":" + datagram.port + " expected=" + peerHost + ":" + peerPort)
+                            return@collect
+                        }
                         val frame = FrameCodec.decode(datagram.bytes) ?: return@collect
                         handleFrame(frame)
                     } catch (e: CancellationException) {
@@ -199,6 +205,20 @@ class PeerLink(
                 delay(100)
             }
         }
+    }
+
+    /**
+     * 数据报来源是否为本会话配置的对端。端口必须一致；主机按字符串比对，
+     * 同一主机的不同写法（如 127.0.0.1 vs localhost）解析后比对。
+     * 由 [PeerLinkConfig.verifySource] 控制，生产必须开启。
+     */
+    private fun isFromPeer(datagram: Datagram): Boolean {
+        if (!config.verifySource) return true
+        if (datagram.port != peerPort) return false
+        if (datagram.host == peerHost) return true
+        return runCatching {
+            java.net.InetAddress.getByName(datagram.host) == java.net.InetAddress.getByName(peerHost)
+        }.getOrDefault(false)
     }
 
     private suspend fun handleFrame(frame: Frame) {

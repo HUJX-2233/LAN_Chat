@@ -1,33 +1,45 @@
 package com.lanchat.ui
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.lanchat.BuildConfig
 import com.lanchat.data.Prefs
-import com.lanchat.ui.components.ErrorSurface
+import com.lanchat.ui.theme.TextMuted
 import com.lanchat.util.Endpoint
 
-/** 设置：设备名与监听端口。保存后下次连接生效，避免运行中重建 socket。 */
+/**
+ * 设置：设备名、监听端口、Debug 包的弱网注入。
+ * 保存后下次连接生效，避免运行中重建 socket。
+ */
 @Composable
 fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit) {
     var name by remember { mutableStateOf(prefs.deviceName) }
     var portText by remember { mutableStateOf(prefs.localPort.toString()) }
+    var dropPercent by remember { mutableIntStateOf(prefs.faultDropPercent) }
+    var duplicatePercent by remember { mutableIntStateOf(prefs.faultDuplicatePercent) }
     var error by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -55,12 +67,26 @@ fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                // 弱网注入只出现在 Debug 包：Release 里 BuildConfig.FAULT_INJECTION 为 false，整块不渲染。
+                if (BuildConfig.FAULT_INJECTION) {
+                    Spacer(Modifier.height(14.dp))
+                    Text("弱网模拟（仅调试包）", fontSize = 11.sp, color = TextMuted)
+                    PercentSlider("丢包率", dropPercent) { dropPercent = it }
+                    PercentSlider("重复率", duplicatePercent) { duplicatePercent = it }
+                    Text(
+                        "用于演示「30% 丢包下消息零丢失」；Release 包不会注入。",
+                        fontSize = 10.sp,
+                        color = TextMuted,
+                    )
+                }
+
                 if (error != null) {
                     Spacer(Modifier.height(6.dp))
-                    Text(error!!, fontSize = 11.sp, color = androidx.compose.ui.graphics.Color(0xFFB3261E))
+                    Text(error!!, fontSize = 11.sp, color = Color(0xFFB3261E))
                 }
                 Spacer(Modifier.height(8.dp))
-                Text("设备名与端口在下次建立连接时生效。", fontSize = 10.sp, color = com.lanchat.ui.theme.TextMuted)
+                Text("设备名、端口与弱网设置在下次建立连接时生效。", fontSize = 10.sp, color = TextMuted)
             }
         },
         confirmButton = {
@@ -70,10 +96,27 @@ fun SettingsDialog(prefs: Prefs, onDismiss: () -> Unit) {
                 } else {
                     prefs.deviceName = name.ifBlank { prefs.deviceName }
                     prefs.localPort = portText.toInt()
+                    prefs.faultDropPercent = dropPercent
+                    prefs.faultDuplicatePercent = duplicatePercent
                     onDismiss()
                 }
             }) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
+}
+
+@Composable
+private fun PercentSlider(label: String, value: Int, onChange: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, fontSize = 10.5.sp, color = TextMuted, modifier = Modifier.width(52.dp))
+        Slider(
+            value = value.toFloat(),
+            onValueChange = { onChange(it.toInt()) },
+            valueRange = 0f..100f,
+            steps = 19,
+            modifier = Modifier.weight(1f),
+        )
+        Text(value.toString() + "%", fontSize = 10.5.sp, color = TextMuted, modifier = Modifier.width(38.dp))
+    }
 }

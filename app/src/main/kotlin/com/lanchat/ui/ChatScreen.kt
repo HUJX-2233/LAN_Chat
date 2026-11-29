@@ -34,6 +34,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -86,16 +87,21 @@ fun ChatScreen(
     val listState = rememberLazyListState()
     val charCount = remember(draft) { draft.codePointCount(0, draft.length) }
 
+    // 首帧 layout 完成前 layoutInfo 一定为空，不能用它判断"首次组合"（review d751677 R-303）。
+    // 用 rememberSaveable 记录"已做过首次定位"，旋转/切换会话后不重复把用户拽到底部。
+    var didInitialScroll by rememberSaveable { mutableStateOf(false) }
+
     // 只在"新增了最新的消息"时滚到底部；加载更早历史导致的条数增加不能把用户拽走。
     val latestMsgId = messages.lastOrNull()?.msgId
     LaunchedEffect(latestMsgId) {
         if (messages.isEmpty()) return@LaunchedEffect
         val info = listState.layoutInfo
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-        val firstComposition = info.totalItemsCount == 0
-        // 用户上翻查看历史时不要把他拽回底部（review 64a13ce R-020）。
-        if (firstComposition || lastVisible >= messages.size - 2) {
+        val nearBottom = lastVisible >= messages.size - 2
+        // 首次进入定位到底部；之后只有用户本来就在底部附近时才跟随新消息（review 64a13ce R-020）。
+        if (!didInitialScroll || nearBottom) {
             listState.animateScrollToItem(messages.size - 1)
+            didInitialScroll = true
         }
     }
 

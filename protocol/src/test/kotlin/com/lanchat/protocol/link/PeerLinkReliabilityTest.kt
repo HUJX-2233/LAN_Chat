@@ -92,7 +92,8 @@ class PeerLinkReliabilityTest {
             transportA.deliver(requireNotNull(FrameCodec.encode(frame)))
         }
 
-        suspend fun start(scope: TestScope, config: PeerLinkConfig = PeerLinkConfig()) {
+        /** 内存总线没有真实来源地址，关掉来源校验；生产默认开启（见 r210 用例）。 */
+        suspend fun start(scope: TestScope, config: PeerLinkConfig = TEST_CONFIG) {
             storeA.openConversation(CONV, "B", "127.0.0.1", 50001)
             storeB.openConversation(CONV, "A", "127.0.0.1", 50001)
             linkA = PeerLink(CONV, DEVICE_A, "A", "127.0.0.1", 50001, storeA, transportA, clock, config, scope.backgroundScope)
@@ -292,7 +293,7 @@ class PeerLinkReliabilityTest {
         h.transportA.peer = h.transportB
         val restarted = PeerLink(
             CONV, DEVICE_A, "A", "127.0.0.1", 50001,
-            store, h.transportA, h.clock, PeerLinkConfig(), backgroundScope,
+            store, h.transportA, h.clock, TEST_CONFIG, backgroundScope,
         )
         restarted.start()
         runCurrent()
@@ -378,5 +379,8 @@ class PeerLinkReliabilityTest {
         private const val CONV = "conv-test"
         private const val DEVICE_A = "device-a"
         private const val DEVICE_B = "device-b"
+
+        /** 内存总线没有真实来源地址，关掉来源校验；生产默认开启（见 r210 用例）。 */
+        private val TEST_CONFIG = PeerLinkConfig(verifySource = false)
     }
 }

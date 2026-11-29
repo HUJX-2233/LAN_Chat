@@ -143,6 +143,19 @@
 | 分页 | 首屏 `observeRecentMessages(50)`，上翻 `messagesBefore(beforeSeq)`；`earliestLoaded` 作为游标，取回不足一页即判定到头 |
 | 滚动锚点 | 自动滚到底改为跟随"最新消息 msgId"变化，加载更早历史不会把用户从历史里拽走 |
 
+### M6 · W6 门禁 G5（收口）
+
+| 项 | 结果 |
+|---|---|
+| 弱网开关（R-117） | **已接线**：`Prefs.faultDropPercent/faultDuplicatePercent` + `ChatController` 按 `BuildConfig.FAULT_INJECTION` 构造 `FaultInjector` + 设置面板滑块（仅 Debug 渲染） |
+| 弱网实测 | 设 30% 丢包后连发 20 条：对端 `unique=20 dupData=0`，App 侧 `ack=20`、期间 6 次重传 → **零丢失、零重复、全部确认** |
+| 来源校验（R-210） | 收包校验 `datagram.host/port`，外来包丢弃；3 例回归 + 真实 UDP 不误杀 |
+| 合同用例补强 | `observeLastMessage` 3 例（乱序写入取最大 seq、同 seq 定序、空会话） |
+| 滚动首帧 | 用 `rememberSaveable` 标记首次定位，修掉 `totalItemsCount == 0` 恒为真的误判（R-303） |
+| 提交纪律 | `review.md §5` 增加硬性门禁：跨模块接口变更必须跑 `:app:assembleDebug`（R-401 教训） |
+| 单测 | **63 个全绿**（protocol 53 + app 7 + 边界 16/合同 12 等） |
+| 门禁结论 | **G5 部分达成**：功能与自动化证据齐备；Release 包与真机演示待完成 |
+
 ### 环境问题（续）
 
 ### E-004 · 用 adb 给输入框打中文
@@ -213,6 +226,18 @@
 - **修复**：改为 `by mutableStateOf(false)`，让 `LanChatRoot(notificationDenied = ...)` 能观察到变化。
 - **回归**：模拟器拒绝权限后横幅正常显示（截图 `m4-degraded.png`）；`ServiceStatusTextTest` 覆盖文案状态映射。
 
+### D-013 · 启动后一直重连到一个不存在的对端（M5 自测发现）
+- **现象**：`prefs.peerPort` 停在 `50003`（一个早期测试遗留地址），每次冷启动 `restoreLastConnection()` 都去连 50003，日志里反复出现该会话的重试，而真实对端在 50002。
+- **根因**：`connect()` 在**建链成功后立刻**写 `prefs.peerHost/peerPort`，不区分"真能通"与"只是把 socket 建起来了"。点开一个早已失效的历史会话，死地址就被记成下次启动的自动重连目标。
+- **修复**：改为等 `peerLink.online` 首次为 true（即真的收到过对端帧）再写 prefs。
+- **回归**：清空 App 数据后手动连 50002 → `heartbeat online` → 发一条 → `ack msgId=... attempts=1`，对端 `unique=1`；杀进程重启不再连死地址。
+
+### D-014 · 收到任意主机的包都会落库并回 ACK（评审 R-210，安全）
+- **现象**：`PeerLink` 只校验 `frame.from != 自己`，不校验数据报来源。固定端口 50001 下，内网任意主机发来的包都会被落库并回 ACK。
+- **修复**：`receiveLoop` 增加来源校验（端口必须等于 `peerPort`，主机字符串或解析后 IP 必须等于 `peerHost`），外来包丢弃并记 `drop-foreign` 日志。由 `PeerLinkConfig.verifySource` 控制，**生产默认开启**；内存总线替身显式关闭。
+- **回归**：`PeerLinkBoundaryTest` 3 例——外来主机被丢、端口不符被丢、来源匹配正常落库并回 ACK；真实 UDP 下发送一条仍正常 `ack`，证明没有误杀。
+
+
 
 #### 第二轮评审（`docs/code-review-64a13ce.md`）处理结果
 
@@ -234,9 +259,9 @@
 | R-010 | pending 无上限、全量补发无批量上限 | **已修复**（M5）：`maxPending` 发送窗口 + `maxBatchPerRound` 单轮上限 + 空位回捞 |
 | R-011 | 会话标识为 `peer@ip:port`，对端换 IP 会分裂 | M6 评估按 deviceId 合并 |
 | R-018 | 消息查询无分页，千条全量加载 | **已修复**（M5）：`observeRecentMessages` / `messagesBefore` + UI 上翻分页 |
-| R-020 | 未校验来源 deviceId，局域网可注入 | design 范围外，写入报告"无认证"威胁模型 |
-| R-023 | 中文文案硬编码 | M6 统一抽到 strings.xml |
-| R-024 | `ChatController`/`ViewModel` 无用例 | M5 补 app 层用例（Robolectric 或抽纯函数） |
+| R-020 | 未校验来源 deviceId，局域网可注入 | **已修复**（D-014）：收包校验数据报来源，外来包丢弃 |
+| R-023 | 中文文案硬编码 | M6 收口（当前仅 UI 文案，不影响功能） |
+| R-024 | `ChatController`/`ViewModel` 无用例 | M6 评估（服务文案已抽出可测纯函数） |
 
 ---
 

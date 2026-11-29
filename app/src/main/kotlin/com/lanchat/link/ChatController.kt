@@ -1,6 +1,7 @@
 package com.lanchat.link
 
 import android.util.Log
+import com.lanchat.BuildConfig
 import com.lanchat.data.Prefs
 import com.lanchat.protocol.link.PeerLink
 import com.lanchat.protocol.link.PeerLinkConfig
@@ -9,6 +10,7 @@ import com.lanchat.protocol.model.Conversation
 import com.lanchat.protocol.store.ChatStore
 import com.lanchat.protocol.time.Clock
 import com.lanchat.protocol.time.SystemClock
+import com.lanchat.protocol.transport.FaultInjector
 import com.lanchat.protocol.transport.UdpTransport
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -18,6 +20,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -113,7 +116,9 @@ class ChatController(
         withContext(Dispatchers.IO) {
             var udp: UdpTransport? = null
             try {
-                udp = UdpTransport.open(prefs.localPort)
+                // 弱网注入只在 Debug 包生效；Release 的 BuildConfig 是 false，永远不会注入（test-plan §6）。
+                val injector = if (BuildConfig.FAULT_INJECTION) prefs.faultInjector() else null
+                udp = UdpTransport.open(prefs.localPort, faultInjector = injector)
                 val convId = Prefs.conversationId(host, port)
                 store.openConversation(
                     id = convId,
@@ -144,11 +149,17 @@ class ChatController(
                 link = peerLink
                 _boundPort.value = udp.localPort
                 _activeConvId.value = convId
-                prefs.peerHost = host
-                prefs.peerPort = port
                 onlineJob?.cancel()
                 onlineJob = scope.launch {
                     peerLink.online.collect { _online.value = it }
+                }
+                // 只有"本次连接真的收到过对端帧"才把地址记为上次对端。
+                // 否则点开一个早已失效的历史会话，会把死地址写成下次启动的自动重连目标，
+                // 启动后就一直重连到一个不存在的对端（本机自测踩到过）。
+                scope.launch {
+                    peerLink.online.first { it }
+                    prefs.peerHost = host
+                    prefs.peerPort = port
                 }
                 _status.value = EngineStatus.Connected
                 Result.success(convId)
@@ -186,6 +197,14 @@ class ChatController(
         if (_status.value is EngineStatus.Error) {
             _status.value = if (link != null) EngineStatus.Connected else EngineStatus.Idle
         }
+    }
+
+    /** 按设置里的丢包/重复百分比构造注入器；都为 0 时返回 null，不引入任何随机开销。 */
+    private fun Prefs.faultInjector(): FaultInjector? {
+        val drop = faultDropPercent / 100.0
+        val duplicate = faultDuplicatePercent / 100.0
+        if (drop <= 0.0 && duplicate <= 0.0) return null
+        return FaultInjector(dropRate = drop, duplicateRate = duplicate)
     }
 
     companion object {

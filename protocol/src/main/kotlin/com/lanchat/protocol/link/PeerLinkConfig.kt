@@ -22,6 +22,12 @@ data class PeerLinkConfig(
     val maxBatchPerRound: Int = 20,
     /** 一轮打满后到下一轮的间隔：给对端收包队列留出消费时间（R-113/R-115）。 */
     val batchPacingMs: Long = 50,
+    /**
+     * 是否只接受来自 [PeerLink.peerHost] / [PeerLink.peerPort] 的数据报（R-210）。
+     * 生产必须开启：固定端口下关掉它，内网任意主机都能往会话里注入消息。
+     * 测试替身与"对端换 IP 后仍要收包"的特殊场景可显式关闭。
+     */
+    val verifySource: Boolean = true,
 ) {
     /**
      * [attempts] 为第几次发送（从 1 开始），返回下一次重发前的等待毫秒。

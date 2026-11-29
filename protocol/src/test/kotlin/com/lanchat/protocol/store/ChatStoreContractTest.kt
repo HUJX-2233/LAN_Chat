@@ -134,6 +134,33 @@ class ChatStoreContractTest {
         assertEquals("最早一页不应越界", 1L, earliest.first().seq)
     }
 
+    @Test(timeout = 10_000)
+    fun 最后一条消息取排序最大的而非最晚写入() = runBlocking {
+        val store = store()
+        // 乱序写入：最后写入的是 seq 最小的那条，但"最后一条"应按 seq 取。
+        store.saveIncomingIfAbsent("m-3", CONV, 3, "第三条", 3_000, 3_000)
+        store.saveIncomingIfAbsent("m-1", CONV, 1, "第一条", 1_000, 1_000)
+        store.saveIncomingIfAbsent("m-2", CONV, 2, "第二条", 2_000, 2_000)
+
+        assertEquals("m-3", store.observeLastMessage(CONV).first()?.msgId)
+    }
+
+    @Test(timeout = 10_000)
+    fun 同seq下按时间戳与msgId定序取最后一条() = runBlocking {
+        val store = store()
+        store.saveIncomingIfAbsent("m-1a", CONV, 1, "早", 1_000, 1_000)
+        store.saveIncomingIfAbsent("m-1b", CONV, 1, "晚", 2_000, 2_000)
+        store.saveIncomingIfAbsent("m-1c", CONV, 1, "同刻但 msgId 最大", 2_000, 2_000)
+
+        // (seq, tsSent, msgId) 升序的最后一条 = msgId 字典序最大的 m-1c
+        assertEquals("m-1c", store.observeLastMessage(CONV).first()?.msgId)
+    }
+
+    @Test(timeout = 10_000)
+    fun 空会话的最后一条消息为空() = runBlocking {
+        assertEquals(null, store().observeLastMessage(CONV).first())
+    }
+
     companion object {
         private const val CONV = "conv-contract"
     }

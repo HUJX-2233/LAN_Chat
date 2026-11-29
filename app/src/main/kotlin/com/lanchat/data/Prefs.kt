@@ -35,6 +35,19 @@ class Prefs(context: Context) {
         get() = sp.getString(KEY_PEER_NAME, "") ?: ""
         set(value) = sp.edit().putString(KEY_PEER_NAME, value).apply()
 
+    /**
+     * 调试用弱网丢包率（0..100）。仅在 Debug 包生效（BuildConfig.FAULT_INJECTION），
+     * Release 包里读写这个值也不会真的注入丢包。
+     */
+    var faultDropPercent: Int
+        get() = sp.getInt(KEY_FAULT_DROP, 0)
+        set(value) = sp.edit().putInt(KEY_FAULT_DROP, value.coerceIn(0, 100)).apply()
+
+    /** 调试用弱网重复率（0..100），同样只在 Debug 包生效。 */
+    var faultDuplicatePercent: Int
+        get() = sp.getInt(KEY_FAULT_DUPLICATE, 0)
+        set(value) = sp.edit().putInt(KEY_FAULT_DUPLICATE, value.coerceIn(0, 100)).apply()
+
     private fun defaultName(): String {
         val model = Build.MODEL?.trim().orEmpty()
         return if (model.isEmpty()) "我的设备" else model.take(24)
@@ -49,5 +62,7 @@ class Prefs(context: Context) {
         private const val KEY_PEER_HOST = "peer_host"
         private const val KEY_PEER_PORT = "peer_port"
         private const val KEY_PEER_NAME = "peer_name"
+        private const val KEY_FAULT_DROP = "fault_drop_percent"
+        private const val KEY_FAULT_DUPLICATE = "fault_duplicate_percent"
     }
 }
