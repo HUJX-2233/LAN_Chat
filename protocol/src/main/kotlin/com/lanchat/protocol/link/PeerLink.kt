@@ -1,0 +1,345 @@
+package com.lanchat.protocol.link
+
+import com.lanchat.protocol.Frame
+import com.lanchat.protocol.FrameCodec
+import com.lanchat.protocol.FrameType
+import com.lanchat.protocol.Protocol
+import com.lanchat.protocol.model.MessageStatus
+import com.lanchat.protocol.store.ChatStore
+import com.lanchat.protocol.time.Clock
+import com.lanchat.protocol.transport.Transport
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * 单对端会话状态机：序号分配、发送、ACK、重传退避、去重、心跳与在线判定。
+ *
+ * 线程模型：所有协程跑在构造时传入 scope 的上下文中（生产为 IO 调度器）；
+ * 对外只通过 [online] 与 ChatStore 的数据流与 UI 通信，回调里不改 UI 状态。
+ *
+ * 错误策略：解析失败丢弃；网络发送失败吞掉并计入重传；只有 [send] 的参数校验会抛异常。
+ */
+class PeerLink(
+    val convId: String,
+    private val deviceId: String,
+    private val deviceName: String,
+    private val peerHost: String,
+    private val peerPort: Int,
+    private val store: ChatStore,
+    private val transport: Transport,
+    private val clock: Clock,
+    private val config: PeerLinkConfig = PeerLinkConfig(),
+    scope: CoroutineScope,
+) {
+    private data class Pending(
+        val msgId: String,
+        val seq: Long,
+        val body: String,
+        var attempts: Int,
+        var nextRetryAt: Long,
+    )
+
+    private val job = SupervisorJob(scope.coroutineContext[Job])
+    private val linkScope = CoroutineScope(scope.coroutineContext + job + CoroutineName("PeerLink"))
+
+    private val mutex = Mutex()
+    private val pending = LinkedHashMap<String, Pending>()
+    private val signal = Channel<Unit>(Channel.CONFLATED)
+
+    private val _online = MutableStateFlow(false)
+    val online: StateFlow<Boolean> = _online.asStateFlow()
+
+    private val started = AtomicBoolean(false)
+    private val closed = AtomicBoolean(false)
+
+    private var lastReceivedAt: Long = clock.elapsed()
+    private var peerHelloReceived = false
+    private var lastResendAllAt: Long = Long.MIN_VALUE / 2
+    private var cooldownPullScheduled = false
+
+    /** HELLO 携带对方设备名时回调，用于更新会话标题。 */
+    var onPeerName: ((String) -> Unit)? = null
+
+    val isStarted: Boolean get() = started.get()
+
+    /** 启动收包、心跳、续传；重复调用无副作用。 */
+    fun start() {
+        if (closed.get()) return
+        if (!started.compareAndSet(false, true)) return
+        linkScope.launch { receiveLoop() }
+        linkScope.launch { schedulerLoop() }
+        linkScope.launch { heartbeatLoop() }
+        linkScope.launch {
+            resumePending()
+            sendHello()
+        }
+    }
+
+    /**
+     * 校验正文 → 事务取号 → 落库 → 交给发送协程。
+     * 返回时消息已持久化，UI 可立即渲染"发送中"。
+     *
+     * @throws IllegalArgumentException 正文为空、超过 300 字或编码后超过单包上限
+     */
+    suspend fun send(text: String): String {
+        check(!closed.get()) { "PeerLink 已关闭" }
+        val body = text.trim()
+        require(body.isNotEmpty()) { "消息不能为空" }
+        require(FrameCodec.charCount(body) <= Protocol.MAX_BODY_CHARS) {
+            "消息不能超过 " + Protocol.MAX_BODY_CHARS + " 字"
+        }
+        val msgId = UUID.randomUUID().toString()
+        val ts = clock.now()
+        // 先探测真实编码长度，避免"字数合法但单包超限"在发送阶段静默失败。
+        require(FrameCodec.encode(Frame.data(deviceId, msgId, Long.MAX_VALUE, body, ts)) != null) {
+            "消息过长，超出单包上限（" + Protocol.MAX_PACKET_BYTES + " 字节）"
+        }
+        val seq = store.nextSeq(convId)
+        store.saveOutgoing(msgId = msgId, convId = convId, seq = seq, body = body, ts = ts)
+
+        mutex.withLock {
+            pending[msgId] = Pending(
+                msgId = msgId,
+                seq = seq,
+                body = body,
+                attempts = 0,
+                nextRetryAt = clock.elapsed(),
+            )
+        }
+        signal.trySend(Unit)
+        return msgId
+    }
+
+    /** 立即重发一条未确认消息并重置退避计时；只对 SENT / RETRYING 生效。 */
+    fun resendNow(msgId: String) {
+        linkScope.launch {
+            val changed = mutex.withLock {
+                val entry = pending[msgId] ?: return@withLock false
+                if (entry.attempts <= 0) return@withLock false
+                entry.nextRetryAt = clock.elapsed()
+                true
+            }
+            if (changed) signal.trySend(Unit)
+        }
+    }
+
+    /** 取消所有协程并关闭 socket；幂等。 */
+    fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        job.cancel()
+        try {
+            transport.close()
+        } catch (_: Exception) {
+            // 关闭失败不影响资源回收
+        }
+        _online.value = false
+    }
+
+    // ---------------------------------------------------------------- 收包
+
+    private suspend fun receiveLoop() {
+        while (currentCoroutineContext().isActive) {
+            try {
+                transport.incoming.collect { datagram ->
+                    try {
+                        val frame = FrameCodec.decode(datagram.bytes) ?: return@collect
+                        handleFrame(frame)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        // 收包循环内的异常不得终止整个链路
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                delay(100)
+            }
+        }
+    }
+
+    private suspend fun handleFrame(frame: Frame) {
+        if (frame.from == deviceId) return // 忽略本机回环
+        lastReceivedAt = clock.elapsed()
+        if (_online.value.not()) _online.value = true
+
+        when (frame.type) {
+            FrameType.HELLO -> {
+                frame.name?.let { name -> onPeerName?.invoke(name) }
+                if (!peerHelloReceived) {
+                    peerHelloReceived = true
+                    sendHello()
+                }
+            }
+
+            FrameType.PING -> sendFrame(Frame.pong(deviceId, clock.now()))
+
+            FrameType.PONG -> Unit
+
+            FrameType.DATA -> {
+                val msgId = frame.msgId
+                val body = frame.body
+                if (msgId != null && body != null) {
+                    // 先去重落库（事务提交），再回 ACK：ACK 的语义是"我已持久化"。
+                    store.saveIncomingIfAbsent(
+                        msgId = msgId,
+                        convId = convId,
+                        seq = frame.seq,
+                        body = body,
+                        tsSent = frame.ts,
+                        tsReceived = clock.now(),
+                    )
+                    sendFrame(Frame.ack(deviceId, msgId, clock.now()))
+                }
+            }
+
+            FrameType.ACK -> {
+                val msgId = frame.ackMsgId
+                if (msgId != null) onAck(msgId)
+            }
+        }
+
+        // 收到对端任意帧：立即把等待中的消息提前重发一次（带 1s 冷却）。
+        pullForwardPending()
+    }
+
+    private suspend fun onAck(msgId: String) {
+        val entry = mutex.withLock { pending.remove(msgId) } ?: return
+        store.updateStatus(msgId, MessageStatus.ACKED, entry.attempts)
+        signal.trySend(Unit)
+    }
+
+    private suspend fun pullForwardPending() {
+        val now = clock.elapsed()
+        val wait = lastResendAllAt + config.resendAllCooldownMs - now
+        if (wait > 0) {
+            // 冷却期内不丢请求，冷却结束补一次，避免 ACK 风暴同时不吞掉"对方上线"的信号。
+            if (!cooldownPullScheduled) {
+                cooldownPullScheduled = true
+                linkScope.launch {
+                    delay(wait)
+                    cooldownPullScheduled = false
+                    pullForwardPending()
+                }
+            }
+            return
+        }
+        lastResendAllAt = now
+        val changed = mutex.withLock {
+            var any = false
+            pending.values.forEach { entry ->
+                if (entry.nextRetryAt > now) {
+                    entry.nextRetryAt = now
+                    any = true
+                }
+            }
+            any
+        }
+        if (changed) signal.trySend(Unit)
+    }
+
+    // ---------------------------------------------------------------- 发送
+
+    private suspend fun schedulerLoop() {
+        while (currentCoroutineContext().isActive) {
+            val now = clock.elapsed()
+            val due = mutex.withLock {
+                pending.values.filter { it.nextRetryAt <= now }.map { it.msgId }
+            }
+            if (due.isEmpty()) {
+                val nextAt = mutex.withLock { pending.values.minOfOrNull { it.nextRetryAt } }
+                val waitMs = nextAt?.let { (it - now).coerceAtLeast(1L) }
+                withTimeoutOrNull(waitMs ?: config.heartbeatMs) { signal.receive() }
+                continue
+            }
+            for (msgId in due) {
+                val entry = mutex.withLock { pending[msgId] } ?: continue
+                transmit(entry)
+            }
+        }
+    }
+
+    private suspend fun transmit(entry: Pending) {
+        val bytes = FrameCodec.encode(Frame.data(deviceId, entry.msgId, entry.seq, entry.body, clock.now()))
+            ?: return
+        try {
+            transport.send(bytes, peerHost, peerPort)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // UDP 语义：发送失败不抛给上层，按未确认处理
+        }
+        val attempts = entry.attempts + 1
+        val nextAt = clock.elapsed() + config.retryDelayMs(attempts)
+        mutex.withLock {
+            entry.attempts = attempts
+            entry.nextRetryAt = nextAt
+        }
+        store.updateStatus(
+            msgId = entry.msgId,
+            status = if (attempts <= 1) MessageStatus.SENT else MessageStatus.RETRYING,
+            attempts = attempts,
+        )
+    }
+
+    // ---------------------------------------------------------------- 心跳与启动
+
+    private suspend fun heartbeatLoop() {
+        while (currentCoroutineContext().isActive) {
+            delay(config.heartbeatMs)
+            sendFrame(Frame.ping(deviceId, clock.now()))
+            val silentFor = clock.elapsed() - lastReceivedAt
+            if (_online.value && silentFor > config.offlineAfterMs) {
+                _online.value = false
+            }
+        }
+    }
+
+    private suspend fun resumePending() {
+        val list = store.pendingOutgoing(convId)
+        if (list.isEmpty()) return
+        mutex.withLock {
+            list.forEach { message ->
+                pending[message.msgId] = Pending(
+                    msgId = message.msgId,
+                    seq = message.seq,
+                    body = message.body,
+                    attempts = message.attempts,
+                    nextRetryAt = clock.elapsed(),
+                )
+            }
+        }
+        signal.trySend(Unit)
+    }
+
+    private suspend fun sendHello() {
+        sendFrame(Frame.hello(deviceId, clock.now(), deviceName))
+    }
+
+    private suspend fun sendFrame(frame: Frame) {
+        val bytes = FrameCodec.encode(frame) ?: return
+        try {
+            transport.send(bytes, peerHost, peerPort)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            // 心跳丢失由下一周期补偿
+        }
+    }
+}
