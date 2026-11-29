@@ -18,8 +18,9 @@ import kotlinx.coroutines.sync.withLock
 class MemoryChatStore : ChatStore {
 
     private val mutex = Mutex()
-    private val conversations = LinkedHashMap<String, Conversation>()
-    private val messages = LinkedHashMap<String, ChatMessage>()
+    // 流式读取与写入可能并发（回环集成测试里两个端点各跑各的协程），用并发容器保证安全。
+    private val conversations = java.util.concurrent.ConcurrentHashMap<String, Conversation>()
+    private val messages = java.util.concurrent.ConcurrentHashMap<String, ChatMessage>()
     private val revision = MutableStateFlow(0L)
 
     override suspend fun openConversation(id: String, peerName: String, peerIp: String, peerPort: Int): Conversation =

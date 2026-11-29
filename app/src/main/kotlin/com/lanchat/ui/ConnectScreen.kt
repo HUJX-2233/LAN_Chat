@@ -25,7 +25,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import android.widget.Toast
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -56,6 +58,7 @@ fun ConnectScreen(
     onBack: () -> Unit,
 ) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Column(Modifier.fillMaxSize().background(ScreenBg)) {
         Row(
             Modifier.fillMaxWidth().height(54.dp).background(SurfaceWhite).padding(horizontal = 4.dp),
@@ -91,7 +94,10 @@ fun ConnectScreen(
                     fontSize = 11.sp,
                     color = BrandBlue,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.clickable { clipboard.setText(AnnotatedString(localAddress)) },
+                    modifier = Modifier.clickable {
+                        clipboard.setText(AnnotatedString(localAddress))
+                        Toast.makeText(context, "已复制本机地址", Toast.LENGTH_SHORT).show()
+                    },
                 )
             }
 

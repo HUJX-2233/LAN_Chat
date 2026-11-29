@@ -82,7 +82,12 @@ fun ChatScreen(
     val charCount = remember(draft) { draft.codePointCount(0, draft.length) }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
+        if (messages.isEmpty()) return@LaunchedEffect
+        val info = listState.layoutInfo
+        val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+        val firstComposition = info.totalItemsCount == 0
+        // 用户上翻查看历史时不要把他拽回底部（review 64a13ce R-020）。
+        if (firstComposition || lastVisible >= messages.size - 2) {
             listState.animateScrollToItem(messages.size - 1)
         }
     }

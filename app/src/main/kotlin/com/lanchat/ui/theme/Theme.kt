@@ -1,6 +1,5 @@
 package com.lanchat.ui.theme
 
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.lightColorScheme
@@ -56,8 +55,6 @@ private val LanChatTypography = Typography(
 @Composable
 fun LanChatTheme(content: @Composable () -> Unit) {
     // 原型只做浅色主题：深色主题列入 P2 扩展方向。
-    @Suppress("UNUSED_EXPRESSION")
-    isSystemInDarkTheme()
     MaterialTheme(
         colorScheme = LanChatColors,
         typography = LanChatTypography,

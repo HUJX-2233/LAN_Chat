@@ -44,12 +44,8 @@ object FrameCodec {
     fun decode(bytes: ByteArray, length: Int = bytes.size): Frame? {
         if (length <= 0 || length > bytes.size) return null
         if (length > Protocol.MAX_PACKET_BYTES) return null
-        val text = try {
-            String(bytes, 0, length, UTF8)
-        } catch (_: Exception) {
-            return null
-        }
-        return decode(text)
+        // UTF-8 解码不会抛异常，坏字节会被替换为 U+FFFD，后续字段校验会拒绝。
+        return decode(String(bytes, 0, length, UTF8))
     }
 
     fun decode(text: String): Frame? {
@@ -210,7 +206,9 @@ internal object FlatJson {
                 skipWs()
                 if (!consume(':')) throw ParseException()
                 skipWs()
-                map[key] = readValue()
+                val value = readValue()
+                // 重复键视为非法报文：不同解析器对"后者覆盖"的处理不一致，会被用来绕过校验。
+                if (map.put(key, value) != null) throw ParseException()
                 skipWs()
                 if (consume(',')) continue
                 if (consume('}')) break

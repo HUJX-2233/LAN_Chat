@@ -33,7 +33,8 @@ interface ChatStore {
 
     /**
      * 入站消息原子落库：msgId 已存在返回 false（去重的唯一实现点），否则写入并返回 true。
-     * 收到的 seq 必须原样保存，因为它是发送方的逻辑序号。
+     * seq 只用于排序，**不参与去重**：对端卸载重装后序号会从 1 重来，同 seq 的新消息必须入库；
+     * 返回 true 才允许回 ACK（ACK 语义 = 已持久化）。
      */
     suspend fun saveIncomingIfAbsent(
         msgId: String,

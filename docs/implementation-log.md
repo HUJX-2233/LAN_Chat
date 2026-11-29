@@ -59,7 +59,7 @@
 
 > 走查方式：`am start` 启动后先用 `uiautomator dump` 校验文本节点与 bounds，再按 bounds 点击并 `screencap`，避免按估算坐标误触。
 
-#### M1 期间交付的协议层（原计划 W2–W3，提前完成）
+#### M1 期间交付的协议层（原计划 W2–W3，提前完成；随后以 `60d7d94` 单独提交）
 
 | 模块 | 说明 |
 |---|---|
@@ -75,7 +75,7 @@
 | 产物 | `ChatController`（Transport/PeerLink 生命周期）、`LanChatViewModel`（真实数据流）、`AppNav` 接真实链路；删除 W1 的 `DemoState` |
 | 数据绑定 | Room 会话/消息 → 会话列表预览与聊天页气泡；发送即落库（PENDING）→ 后台发出 → 收到 ACK 变"已确认" |
 | 真实链路验证 | 模拟器 App ↔ 宿主 Node 对端（`10.0.2.2:50002`）：HELLO 互通、对端名"宿主对端"显示、消息 ACK、双向收发 |
-| 自动化验证 | `UdpLoopbackIntegrationTest`：两个真实 `UdpTransport`（随机端口，127.0.0.1）双向各发消息、全部 ACKED（当前 26 个 protocol 单测全绿） |
+| 自动化验证 | `UdpLoopbackIntegrationTest` + `ChatStoreContractTest` + `UdpTransportTest`：当前 **30 个 protocol 单测全绿** |
 | 持久化验证 | 强杀进程重启后，会话与消息仍在（列表预览"宿主对端回复 #1"） |
 | 截图 | `docs/screens/m2-chat-connected.png`、`docs/screens/m2-list.png` |
 | 门禁结论 | **G1 通过（以"本机双端点"替代双真机，见 I-07）** |
@@ -151,6 +151,19 @@
 ### D-011 · 前台服务权限（评审 R-003，P1，M4 前必须处理）
 - **修复**：清单增加 `CHANGE_NETWORK_STATE`（Android 14+ 的 `connectedDevice` 前台服务要求并发能力权限之一）。实际启动验证放到 M4。
 
+#### 第二轮评审（`docs/code-review-64a13ce.md`）处理结果
+
+| 编号 | 级别 | 结论 | 证据 |
+|---|---|---|---|
+| R-001 | P0 | 已修复：唯一索引删除，去重只认 msgId；DB v2 + 迁移 | 合同用例"撞号但 msgId 不同仍然入库"；模拟器真实 Room 路径 |
+| R-002 | P1 | 已澄清：`saveIncomingIfAbsent` 的 false 只表示 msgId 重复；seq 不参与去重，注释写进接口契约 | `ChatStore.kt` 注释 + 合同用例 |
+| R-003 | P1 | 已补 `ChatStoreContractTest` 6 例：重复 msgId、撞号、ACKED 终态、并发取号、排序、pendingOutgoing | 6/6 PASSED |
+| R-004 | P1 | 已修正：M1 协议层段落标注"随后以 60d7d94 单独提交" | 本文 |
+| R-005 | P1 | 已落地 v1→v2 迁移（DROP 唯一索引）；模拟器覆盖安装后历史保留 | 升级安装后列表仍显示旧会话 |
+| R-006 | P1 | 已补 `CHANGE_NETWORK_STATE`；前台服务实装与启动验证在 M4 | AndroidManifest |
+| R-010/012/013/014/016/018/019/020/021 | P2 | 已修：deviceId 懒初始化、floorMod、java.time、时间戳取大、深色主题空调用、死 catch/重复键、死常量、自动滚动不打断上翻、复制 Toast | 本次提交 |
+| R-007/009/011/017/022 | P2 | 延后：调试开关接线（M5）、peers 表实装（M4）、按 deviceId 合并会话（M5/M6）、文案抽资源（M6）、instrumentation 依赖（M6） | 待办 |
+
 #### 评审遗留（已登记，不阻塞 M2 门禁）
 
 | 编号 | 内容 | 处置 |
@@ -183,7 +196,7 @@
 
 ## 6 待办（下一步）
 
-1. M3：四态 UI 与重试次数联动真实状态（已具备数据源，补"催一下"按钮实测）；
-2. M4：前台服务（`connectedDevice`）+ 常驻通知 + 进程重启自动续传 + 在线状态；
-3. M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动）；
-4. M6：全量回归、文档定稿、Release 包与演示脚本。
+1. M3：四态 UI 与重试次数联动真实状态（数据源已通，补"催一下"按钮与离线横幅实测）；
+2. M4：前台服务（`connectedDevice`）+ 常驻通知 + 进程重启自动续传 + 在线状态 + peers 表实装；
+3. M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动、pending 上限、会话合并）；
+4. M6：全量回归、文档定稿、Release 包与演示脚本、文案抽资源、instrumentation 用例。
