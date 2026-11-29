@@ -38,7 +38,7 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
     val boundPort: StateFlow<Int> = controller.boundPort
     val activeConvId: StateFlow<String?> = controller.activeConvId
 
-    /** 会话列表：预览取最后一条消息，时间只用于展示。 */
+    /** 会话列表：预览取最后一条消息（DAO 只取一行，不加载全部历史）。 */
     val conversations: StateFlow<List<ConversationUi>> =
         combine(controller.conversations, controller.online, controller.activeConvId) { list, online, active ->
             Triple(list, online, active)
@@ -47,25 +47,33 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
                 flowOf(emptyList())
             } else {
                 val flows = list.map { conversation ->
-                    controller.messages(conversation.id).map { messages ->
-                        ConversationRow(conversation, messages.lastOrNull(), online && active == conversation.id)
+                    controller.lastMessage(conversation.id).map { last ->
+                        ConversationRow(conversation, last, online && active == conversation.id)
                     }
                 }
                 combine(flows) { rows -> rows.map { it.toUi() } }
             }
         }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    private var chatConvId: String? = null
-    private var chatMessages: StateFlow<List<MessageUi>> = MutableStateFlow(emptyList())
+    private val selectedConv = MutableStateFlow<String?>(null)
 
-    /** 切换当前聊天页的会话；返回该会话的消息流。 */
-    fun openConversation(convId: String): StateFlow<List<MessageUi>> {
-        if (chatConvId == convId) return chatMessages
-        chatConvId = convId
-        chatMessages = controller.messages(convId)
-            .map { list -> list.map { it.toUi() } }
-            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-        return chatMessages
+    /** 当前聊天页的消息；由 [selectConversation] 切换，不在组合期改状态。 */
+    val messages: StateFlow<List<MessageUi>> = selectedConv
+        .flatMapLatest { convId ->
+            if (convId == null) {
+                flowOf(emptyList())
+            } else {
+                controller.messages(convId).map { list -> list.map { it.toUi() } }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    fun selectConversation(convId: String) {
+        selectedConv.value = convId
+    }
+
+    fun ensureConnected(convId: String) {
+        viewModelScope.launch { controller.ensureConnected(convId) }
     }
 
     fun connect(host: String, port: Int, onResult: (Result<String>) -> Unit) {

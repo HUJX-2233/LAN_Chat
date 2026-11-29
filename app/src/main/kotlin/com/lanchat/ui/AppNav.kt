@@ -78,18 +78,25 @@ fun LanChatRoot() {
             arguments = listOf(navArgument("convId") { type = NavType.StringType }),
         ) { entry ->
             val convId = entry.arguments?.getString("convId").orEmpty()
-            val messagesFlow = remember(convId) { vm.openConversation(convId) }
-            val messages by messagesFlow.collectAsStateWithLifecycle()
+            val messages by vm.messages.collectAsStateWithLifecycle()
             val conversation by remember(convId) { vm.conversation(convId) }
                 .collectAsStateWithLifecycle(initialValue = null)
+            val connected = activeConvId == convId
+
+            LaunchedEffect(convId) {
+                vm.selectConversation(convId)
+                vm.ensureConnected(convId)
+            }
 
             ChatScreen(
                 header = ChatHeaderUi(
                     peerName = conversation?.peerName ?: prefs.peerName.ifBlank { "对端" },
                     peerAddress = conversation?.let { it.peerIp + ":" + it.peerPort } ?: "未连接",
-                    online = online && activeConvId == convId,
+                    online = online && connected,
                 ),
                 messages = messages,
+                connected = connected,
+                onReconnect = { vm.ensureConnected(convId) },
                 onBack = { nav.popBackStack() },
                 onSend = { text ->
                     vm.send(convId, text) { message ->

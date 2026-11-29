@@ -66,7 +66,7 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             attempts = 0,
         )
         messageDao.insertIgnore(entity)
-        convDao.updateLastMsgAt(convId, ts)
+        convDao.raiseLastMsgAt(convId, ts)
         messageDao.find(msgId)?.toModel() ?: entity.toModel()
     }
 
@@ -86,7 +86,6 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         tsSent: Long,
         tsReceived: Long,
     ): Boolean = db.withTransaction {
-        if (messageDao.find(msgId) != null) return@withTransaction false
         val entity = MessageEntity(
             msgId = msgId,
             convId = convId,
@@ -98,6 +97,7 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             status = MessageStatus.ACKED.name,
             attempts = 0,
         )
+        // msgId 是主键：插入被忽略只可能是同一条消息重复到达；seq 重复不再拒收。
         val rowId = messageDao.insertIgnore(entity)
         if (rowId == -1L) {
             false
@@ -115,6 +115,9 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
 
     override fun observeMessages(convId: String): Flow<List<ChatMessage>> =
         messageDao.observe(convId).map { list -> list.map { it.toModel() } }
+
+    override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
+        messageDao.observeLast(convId).map { it?.toModel() }
 
     override suspend fun touchConversation(convId: String, lastMsgAt: Long) {
         convDao.raiseLastMsgAt(convId, lastMsgAt)

@@ -71,6 +71,8 @@ import com.lanchat.ui.theme.TextSecondary
 fun ChatScreen(
     header: ChatHeaderUi,
     messages: List<MessageUi>,
+    connected: Boolean = true,
+    onReconnect: () -> Unit = {},
     onBack: () -> Unit,
     onSend: (String) -> Unit,
     onResend: (String) -> Unit = {},
@@ -88,7 +90,10 @@ fun ChatScreen(
     Column(Modifier.fillMaxSize().background(ScreenBg)) {
         ChatTopBar(header = header, onBack = onBack)
 
-        if (!header.online) {
+        if (!connected) {
+            // 没有链路时不能说"每 30 秒自动重试"（review R-005）。
+            ReconnectBanner(onReconnect)
+        } else if (!header.online) {
             OfflineBanner()
         }
 
@@ -106,6 +111,7 @@ fun ChatScreen(
         InputBar(
             draft = draft,
             charCount = charCount,
+            enabled = connected,
             onDraftChange = { draft = it },
             onSend = {
                 onSend(draft)
@@ -140,6 +146,22 @@ private fun ChatTopBar(header: ChatHeaderUi, onBack: () -> Unit) {
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ReconnectBanner(onReconnect: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(Color(0xFFE7EFFC))
+            .clickable(onClick = onReconnect)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("未连接", fontSize = 11.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.width(8.dp))
+        Text("点击此处重新连接对端", fontSize = 11.sp, color = BrandBlue)
     }
 }
 
@@ -213,7 +235,7 @@ private fun BubbleColumn(message: MessageUi, onResend: (String) -> Unit) {
             if (message.outgoing) {
                 Spacer(Modifier.width(5.dp))
                 StatusTail(status = message.status, attempts = message.attempts, onBubble = false)
-                if (!message.status.isTerminal) {
+                if (!message.status.isTerminal && message.attempts > 0) {
                     Spacer(Modifier.width(6.dp))
                     Text(
                         "催一下",
@@ -233,6 +255,7 @@ private fun BubbleColumn(message: MessageUi, onResend: (String) -> Unit) {
 private fun InputBar(
     draft: String,
     charCount: Int,
+    enabled: Boolean,
     onDraftChange: (String) -> Unit,
     onSend: () -> Unit,
 ) {
@@ -253,11 +276,16 @@ private fun InputBar(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
                 if (draft.isEmpty()) {
-                    Text("输入消息…", fontSize = 14.sp, color = Color(0xFF9AA2B1))
+                    Text(
+                        if (enabled) "输入消息…" else "未连接，先点上方重新连接",
+                        fontSize = 14.sp,
+                        color = Color(0xFF9AA2B1),
+                    )
                 }
                 BasicTextField(
                     value = draft,
                     onValueChange = onDraftChange,
+                    enabled = enabled,
                     textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, color = TextPrimary),
                     cursorBrush = SolidColor(BrandBlue),
                     maxLines = 4,
@@ -269,8 +297,8 @@ private fun InputBar(
                 Modifier
                     .size(38.dp)
                     .clip(CircleShape)
-                    .background(if (draft.isNotBlank() && !overLimit) BrandBlue else Color(0xFFD8DEE9))
-                    .clickable(enabled = draft.isNotBlank() && !overLimit, onClick = onSend),
+                    .background(if (enabled && draft.isNotBlank() && !overLimit) BrandBlue else Color(0xFFD8DEE9))
+                    .clickable(enabled = enabled && draft.isNotBlank() && !overLimit, onClick = onSend),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

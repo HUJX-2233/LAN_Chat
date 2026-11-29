@@ -82,10 +82,9 @@ class MemoryChatStore : ChatStore {
         tsSent: Long,
         tsReceived: Long,
     ): Boolean = mutex.withLock {
+        // 去重只认 msgId（主键）。seq 只用于排序：对端卸载重装后序号会从 1 重来，
+        // 同 seq 但不同 msgId 是新消息，必须落库，否则"已回 ACK 却丢失"。
         if (messages.containsKey(msgId)) return@withLock false
-        val duplicateSeq = messages.values.any { it.convId == convId && !it.outgoing && it.seq == seq }
-        // (convId, seq, outgoing) 唯一：不同 msgId 撞同一序号说明对端重号，仍然只落第一条。
-        if (duplicateSeq) return@withLock false
         messages[msgId] = ChatMessage(
             msgId = msgId,
             convId = convId,
@@ -112,6 +111,9 @@ class MemoryChatStore : ChatStore {
 
     override fun observeMessages(convId: String): Flow<List<ChatMessage>> =
         revision.map { messages.values.filter { it.convId == convId }.sortedWith(MessageOrder.COMPARATOR) }
+
+    override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
+        revision.map { messages.values.filter { it.convId == convId }.maxWithOrNull(MessageOrder.COMPARATOR) }
 
     override suspend fun touchConversation(convId: String, lastMsgAt: Long) {
         mutex.withLock {

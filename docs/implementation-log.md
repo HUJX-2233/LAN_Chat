@@ -75,7 +75,7 @@
 | 产物 | `ChatController`（Transport/PeerLink 生命周期）、`LanChatViewModel`（真实数据流）、`AppNav` 接真实链路；删除 W1 的 `DemoState` |
 | 数据绑定 | Room 会话/消息 → 会话列表预览与聊天页气泡；发送即落库（PENDING）→ 后台发出 → 收到 ACK 变"已确认" |
 | 真实链路验证 | 模拟器 App ↔ 宿主 Node 对端（`10.0.2.2:50002`）：HELLO 互通、对端名"宿主对端"显示、消息 ACK、双向收发 |
-| 自动化验证 | `UdpLoopbackIntegrationTest`：两个真实 `UdpTransport`（随机端口，127.0.0.1）双向各发消息、全部 ACKED（23 个 protocol 单测全绿） |
+| 自动化验证 | `UdpLoopbackIntegrationTest`：两个真实 `UdpTransport`（随机端口，127.0.0.1）双向各发消息、全部 ACKED（当前 26 个 protocol 单测全绿） |
 | 持久化验证 | 强杀进程重启后，会话与消息仍在（列表预览"宿主对端回复 #1"） |
 | 截图 | `docs/screens/m2-chat-connected.png`、`docs/screens/m2-list.png` |
 | 门禁结论 | **G1 通过（以"本机双端点"替代双真机，见 I-07）** |
@@ -120,6 +120,47 @@
 - **根因**：离线条件是"距上次收帧 > 30s"，且只在心跳回路上检查；第 4 个心跳周期（40s）才判定，31s 时未到检查点。
 - **修复**：以 development.md §6.6 的"t=40s 起判定离线"为准，修正用例推进到 41s；代码不变。
 - **回归**：heartbeat PASSED。
+
+### D-005 · 同 seq 的新消息被静默丢弃却仍回 ACK（评审 R-001，P0）
+- **现象**：去重实际按 `(convId, seq, outgoing)` 唯一索引，而不是 `msgId`。对端卸载重装后 seq 从 1 重来，新消息被唯一索引拒收，但 `PeerLink` 不看返回值照常回 ACK → 发送方显示 ✓✓、消息永久丢失。
+- **根因**：把"重号兜底"做成"唯一约束拒绝入库"，并把"msgId 重复"与"seq 冲突"混成同一个 false。
+- **修复**：删除该唯一索引，只保留 `INDEX(convId, seq)` 普通索引；去重只认 msgId 主键；数据库升级到 v2 并带 `MIGRATION_1_2`。
+- **回归**：`ChatStoreSeqTest`（同 seq 不同 msgId 两条都落库）；模拟器真实 Room 路径：对端发两条 `seq=1`、不同 msgId 的消息，App 显示两条且各回 ACK（截图 `m2-seq-conflict.png`）。
+
+### D-006 · 端口占用永远不会报错（评审 R-002，P1）
+- **现象**：`UdpTransport` 在 bind 前设置 `SO_REUSEADDR`，UDP 下允许两个 socket 绑同一端口并静默抢包，`BindException` 分支成死代码，F-02 无法通过。
+- **修复**：默认不开启 `SO_REUSEADDR`（新增可选参数，仅特殊场景显式打开）。
+- **回归**：`UdpTransportTest` 同端口二次绑定抛 `BindException`。
+
+### D-007 · 编码失败导致调度协程空转（评审 R-004，P1）
+- **现象**：`transmit` 编码失败直接 return，不推进 attempts/nextRetryAt；调度循环会反复选中同一条消息且无挂起点。
+- **修复**：失败分支写入 30s 退避并更新状态；并在写状态前重新确认消息仍在 pending 中（同时修 R-008 的 ACK 竞态）。
+
+### D-008 · 历史会话无法发送但横幅在骗人（评审 R-005，P1）
+- **现象**：只有活动会话能发消息；其他会话发送抛异常只弹 Toast，横幅却写"每 30 秒自动重试"。
+- **修复**：打开历史会话自动 `ensureConnected(convId)`（用会话里保存的 IP:端口重连）；无链路时显示蓝色"未连接，点击重新连接"横幅并禁用输入框，不再复用离线横幅文案。
+- **回归**：模拟器从"重装对端"切回"宿主对端"历史会话，自动重连并显示"在线 · 10.0.2.2:50002"。
+
+### D-009 · 连接协程与 socket 资源泄漏（评审 R-006/R-007，P1）
+- **现象**：每次 connect 在进程级 scope 上起一个永不结束的 online 采集协程；connect 被取消时已 bind 的 socket 无人关闭。
+- **修复**：保存 `onlineJob` 并在 disconnect/重连时取消；connect 捕获 `CancellationException` 时关闭链路与 socket 后再抛出。
+
+### D-010 · 其余 P2 代码项批量修复（评审 R-009/012/013/014/015/016/017/019/021/022）
+- `lastResendAllAt`/`cooldownPullScheduled` 并入 mutex；`deviceId` 改 `by lazy`；出站消息时间戳改取大；时间格式化改 `java.time`（线程安全）；头像哈希改 `Math.floorMod`；会话预览改用"最后一条"专用查询；聊天消息流由 `selectedConv` 派生（不在组合期改状态）；`InetAddress` 缓存；删除死常量 `MAX_SEQ`；"催一下"只对已发出过的消息显示。
+
+### D-011 · 前台服务权限（评审 R-003，P1，M4 前必须处理）
+- **修复**：清单增加 `CHANGE_NETWORK_STATE`（Android 14+ 的 `connectedDevice` 前台服务要求并发能力权限之一）。实际启动验证放到 M4。
+
+#### 评审遗留（已登记，不阻塞 M2 门禁）
+
+| 编号 | 内容 | 处置 |
+|---|---|---|
+| R-010 | pending 无上限、全量补发无批量上限 | M5 边界收敛时加单轮上限 |
+| R-011 | 会话标识为 `peer@ip:port`，对端换 IP 会分裂 | M5/M6 评估按 deviceId 合并 |
+| R-018 | 消息查询无分页，千条全量加载 | M5 性能用例时加 limit/翻页 |
+| R-020 | 未校验来源 deviceId，局域网可注入 | design 范围外，写入报告"无认证"威胁模型 |
+| R-023 | 中文文案硬编码 | M6 统一抽到 strings.xml |
+| R-024 | `ChatController`/`ViewModel` 无用例 | M5 补 app 层用例（Robolectric 或抽纯函数） |
 
 ---
 

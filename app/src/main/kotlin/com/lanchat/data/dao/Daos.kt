@@ -48,6 +48,12 @@ interface MessageDao {
     @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
     suspend fun list(convId: String): List<MessageEntity>
 
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT 1")
+    fun observeLast(convId: String): Flow<MessageEntity?>
+
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT 1")
+    suspend fun last(convId: String): MessageEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(entity: MessageEntity): Long
 

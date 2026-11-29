@@ -34,7 +34,6 @@ import com.lanchat.ui.theme.BrandBlueDark
 import com.lanchat.ui.theme.StatusOk
 import com.lanchat.ui.theme.StatusWarn
 import com.lanchat.ui.theme.TextMuted
-import kotlin.math.absoluteValue
 
 /** 在线绿点 / 离线灰点。 */
 @Composable
@@ -51,7 +50,7 @@ fun OnlineDot(online: Boolean, size: Dp = 8.dp) {
 @Composable
 fun PeerAvatar(name: String, online: Boolean? = null, size: Dp = 42.dp) {
     val palette = listOf(AvatarBlue, AvatarOrange, AvatarGreen)
-    val start = palette[name.hashCode().absoluteValue % palette.size]
+    val start = palette[Math.floorMod(name.hashCode(), palette.size)]
     val end = when (start) {
         AvatarOrange -> Color(0xFFB8651F)
         AvatarGreen -> Color(0xFF1F6B49)

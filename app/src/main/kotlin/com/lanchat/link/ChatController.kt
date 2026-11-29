@@ -9,8 +9,10 @@ import com.lanchat.protocol.store.ChatStore
 import com.lanchat.protocol.time.Clock
 import com.lanchat.protocol.time.SystemClock
 import com.lanchat.protocol.transport.UdpTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,8 +56,22 @@ class ChatController(
 
     private var link: PeerLink? = null
     private var transport: UdpTransport? = null
+    private var onlineJob: Job? = null
 
     fun messages(convId: String): Flow<List<ChatMessage>> = store.observeMessages(convId)
+
+    fun lastMessage(convId: String): Flow<ChatMessage?> = store.observeLastMessage(convId)
+
+    /**
+     * 打开历史会话时自动重连（review R-005）：没有链路就不能发消息，
+     * 横幅也不能说"每 30 秒自动重试"。
+     */
+    suspend fun ensureConnected(convId: String) {
+        if (_activeConvId.value == convId && link != null) return
+        val conversation = store.conversation(convId) ?: return
+        if (conversation.peerIp.isBlank() || conversation.peerPort !in 1..65535) return
+        connect(conversation.peerIp, conversation.peerPort)
+    }
 
     /**
      * 绑定本地端口并连到对端。端口被占用时返回失败并给出可操作提示（F-02）。
@@ -64,8 +80,9 @@ class ChatController(
         disconnect()
         _status.value = EngineStatus.Connecting
         return withContext(Dispatchers.IO) {
+            var udp: UdpTransport? = null
             try {
-                val udp = UdpTransport.open(prefs.localPort)
+                udp = UdpTransport.open(prefs.localPort)
                 val convId = Prefs.conversationId(host, port)
                 store.openConversation(
                     id = convId,
@@ -96,14 +113,31 @@ class ChatController(
                 _activeConvId.value = convId
                 prefs.peerHost = host
                 prefs.peerPort = port
-                scope.launch { peerLink.online.collect { _online.value = it } }
+                onlineJob?.cancel()
+                onlineJob = scope.launch {
+                    peerLink.online.collect { _online.value = it }
+                }
                 _status.value = EngineStatus.Connected
                 Result.success(convId)
+            } catch (e: CancellationException) {
+                // 连接被取消（退出页面/进程回收）：已 bind 的 socket 必须关掉。
+                link?.close()
+                udp?.close()
+                link = null
+                transport = null
+                onlineJob?.cancel()
+                onlineJob = null
+                _boundPort.value = 0
+                _activeConvId.value = null
+                _status.value = EngineStatus.Idle
+                throw e
             } catch (e: BindException) {
+                udp?.close()
                 val message = "本地端口 " + prefs.localPort + " 被占用，请在设置里换一个端口"
                 _status.value = EngineStatus.Error(message)
                 Result.failure(e)
             } catch (e: Exception) {
+                udp?.close()
                 val message = "连接失败：" + (e.message ?: e.javaClass.simpleName)
                 _status.value = EngineStatus.Error(message)
                 Result.failure(e)
@@ -113,7 +147,7 @@ class ChatController(
 
     /** 发送一条消息；参数非法时抛 IllegalArgumentException（协议层唯一异常出口）。 */
     suspend fun send(convId: String, text: String) {
-        val peerLink = link ?: throw IllegalStateException("请先建立连接")
+        val peerLink = link ?: throw IllegalStateException("当前未连接，请点击横幅重新连接")
         check(activeConvId.value == convId) { "当前会话已断开，请重新连接" }
         peerLink.send(text)
     }
@@ -129,6 +163,8 @@ class ChatController(
     }
 
     fun disconnect() {
+        onlineJob?.cancel()
+        onlineJob = null
         link?.close()
         transport?.close()
         link = null

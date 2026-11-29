@@ -52,6 +52,9 @@ interface ChatStore {
 
     fun observeMessages(convId: String): Flow<List<ChatMessage>>
 
+    /** 会话最后一条消息，供会话列表预览，避免为每行加载全部历史。 */
+    fun observeLastMessage(convId: String): Flow<ChatMessage?>
+
     /** 更新会话最后活跃时间（收到消息时调用）。 */
     suspend fun touchConversation(convId: String, lastMsgAt: Long)
 

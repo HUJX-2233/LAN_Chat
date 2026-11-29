@@ -9,10 +9,11 @@ class Prefs(context: Context) {
 
     private val sp = context.applicationContext.getSharedPreferences("lanchat", Context.MODE_PRIVATE)
 
-    val deviceId: String
-        get() = sp.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
+    val deviceId: String by lazy {
+        sp.getString(KEY_DEVICE_ID, null) ?: UUID.randomUUID().toString().also {
             sp.edit().putString(KEY_DEVICE_ID, it).apply()
         }
+    }
 
     var deviceName: String
         get() = sp.getString(KEY_DEVICE_NAME, null) ?: defaultName()

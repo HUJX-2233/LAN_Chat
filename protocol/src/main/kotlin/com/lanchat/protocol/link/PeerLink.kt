@@ -227,29 +227,32 @@ class PeerLink(
 
     private suspend fun pullForwardPending() {
         val now = clock.elapsed()
-        val wait = lastResendAllAt + config.resendAllCooldownMs - now
-        if (wait > 0) {
-            // 冷却期内不丢请求，冷却结束补一次，避免 ACK 风暴同时不吞掉"对方上线"的信号。
-            if (!cooldownPullScheduled) {
-                cooldownPullScheduled = true
-                linkScope.launch {
-                    delay(wait)
-                    cooldownPullScheduled = false
-                    pullForwardPending()
+        var scheduleDelay = 0L
+        var changed = false
+        mutex.withLock {
+            val wait = lastResendAllAt + config.resendAllCooldownMs - now
+            if (wait > 0) {
+                // 冷却期内不丢请求，冷却结束补一次，避免 ACK 风暴同时不吞掉"对方上线"的信号。
+                if (!cooldownPullScheduled) {
+                    cooldownPullScheduled = true
+                    scheduleDelay = wait
                 }
+                return@withLock
             }
-            return
-        }
-        lastResendAllAt = now
-        val changed = mutex.withLock {
-            var any = false
+            lastResendAllAt = now
             pending.values.forEach { entry ->
                 if (entry.nextRetryAt > now) {
                     entry.nextRetryAt = now
-                    any = true
+                    changed = true
                 }
             }
-            any
+        }
+        if (scheduleDelay > 0) {
+            linkScope.launch {
+                delay(scheduleDelay)
+                mutex.withLock { cooldownPullScheduled = false }
+                pullForwardPending()
+            }
         }
         if (changed) signal.trySend(Unit)
     }
@@ -276,8 +279,19 @@ class PeerLink(
     }
 
     private suspend fun transmit(entry: Pending) {
+        val attempts = entry.attempts + 1
         val bytes = FrameCodec.encode(Frame.data(deviceId, entry.msgId, entry.seq, entry.body, clock.now()))
-            ?: return
+        if (bytes == null) {
+            // 历史脏数据可能编码失败；必须推进退避，否则调度协程会选中同一条消息空转。
+            val kept = mutex.withLock {
+                if (!pending.containsKey(entry.msgId)) return@withLock false
+                entry.attempts = attempts
+                entry.nextRetryAt = clock.elapsed() + config.slowRetryMs
+                true
+            }
+            if (kept) store.updateStatus(entry.msgId, MessageStatus.RETRYING, attempts)
+            return
+        }
         try {
             transport.send(bytes, peerHost, peerPort)
         } catch (e: CancellationException) {
@@ -285,12 +299,15 @@ class PeerLink(
         } catch (_: Exception) {
             // UDP 语义：发送失败不抛给上层，按未确认处理
         }
-        val attempts = entry.attempts + 1
         val nextAt = clock.elapsed() + config.retryDelayMs(attempts)
-        mutex.withLock {
+        // ACK 可能已经把消息移出 pending：此时不能再回写 SENT/RETRYING。
+        val kept = mutex.withLock {
+            if (!pending.containsKey(entry.msgId)) return@withLock false
             entry.attempts = attempts
             entry.nextRetryAt = nextAt
+            true
         }
+        if (!kept) return
         store.updateStatus(
             msgId = entry.msgId,
             status = if (attempts <= 1) MessageStatus.SENT else MessageStatus.RETRYING,

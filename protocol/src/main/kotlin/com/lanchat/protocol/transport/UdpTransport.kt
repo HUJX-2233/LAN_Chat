@@ -36,6 +36,8 @@ class UdpTransport private constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
+    private val addressCache = java.util.concurrent.ConcurrentHashMap<String, java.net.InetAddress>()
+
     override val localPort: Int = socket.localPort
 
     override val incoming: Flow<Datagram> = _incoming
@@ -51,9 +53,10 @@ class UdpTransport private constructor(
             if (injector.extraDelayMs > 0) delay(injector.extraDelayMs)
         }
         try {
-            socket.send(DatagramPacket(bytes, bytes.size, java.net.InetAddress.getByName(host), port))
+            val address = addressCache.getOrPut(host) { java.net.InetAddress.getByName(host) }
+            socket.send(DatagramPacket(bytes, bytes.size, address, port))
             if (injector?.shouldDuplicate() == true) {
-                socket.send(DatagramPacket(bytes, bytes.size, java.net.InetAddress.getByName(host), port))
+                socket.send(DatagramPacket(bytes, bytes.size, address, port))
             }
         } catch (e: CancellationException) {
             throw e
@@ -105,9 +108,12 @@ class UdpTransport private constructor(
             port: Int,
             faultInjector: FaultInjector? = null,
             scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+            reuseAddress: Boolean = false,
         ): UdpTransport {
             val socket = DatagramSocket(null)
-            socket.reuseAddress = true
+            // 默认不开 SO_REUSEADDR：UDP 下它允许两个 socket 绑同一端口并静默抢包，
+            // 端口占用就抛不出 BindException，F-02"端口被占用要提示"会失效。
+            socket.reuseAddress = reuseAddress
             socket.bind(InetSocketAddress(port))
             socket.receiveBufferSize = 64 * 1024
             return UdpTransport(socket, faultInjector, scope)

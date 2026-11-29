@@ -1,52 +1,40 @@
 package com.lanchat.ui.util
 
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Date
-import java.util.Locale
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
-/** 时间只用于显示，不参与排序（design.md D3）。 */
+/** 时间只用于显示，不参与排序（design.md D3）。DateTimeFormatter 不可变、线程安全。 */
 object TimeFormat {
 
-    private val clock = SimpleDateFormat("HH:mm", Locale.getDefault())
-    private val monthDay = SimpleDateFormat("MM-dd", Locale.getDefault())
+    private val clockFormatter = DateTimeFormatter.ofPattern("HH:mm")
+    private val monthDayFormatter = DateTimeFormatter.ofPattern("MM-dd")
+    private val zone: ZoneId = ZoneId.systemDefault()
 
-    fun clock(ts: Long): String = clock.format(Date(ts))
+    fun clock(ts: Long): String =
+        clockFormatter.format(Instant.ofEpochMilli(ts).atZone(zone))
 
     fun listLabel(ts: Long, now: Long = System.currentTimeMillis()): String {
         if (ts <= 0L) return ""
-        val today = startOfDay(now)
-        val day = startOfDay(ts)
-        val diffDays = ((today - day) / 86_400_000L).toInt()
+        val date = Instant.ofEpochMilli(ts).atZone(zone).toLocalDate()
+        val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val diffDays = ChronoUnit.DAYS.between(date, today).toInt()
         return when {
             diffDays <= 0 -> clock(ts)
             diffDays == 1 -> "昨天"
-            diffDays < 7 -> "周" + weekdayName(ts)
-            else -> monthDay.format(Date(ts))
+            diffDays < 7 -> "周" + weekdayName(date.dayOfWeek.value)
+            else -> monthDayFormatter.format(date)
         }
     }
 
-    private fun startOfDay(ts: Long): Long {
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = ts
-            set(Calendar.HOUR_OF_DAY, 0)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-            set(Calendar.MILLISECOND, 0)
-        }
-        return calendar.timeInMillis
-    }
-
-    private fun weekdayName(ts: Long): String {
-        val index = Calendar.getInstance().apply { timeInMillis = ts }.get(Calendar.DAY_OF_WEEK)
-        return when (index) {
-            Calendar.MONDAY -> "一"
-            Calendar.TUESDAY -> "二"
-            Calendar.WEDNESDAY -> "三"
-            Calendar.THURSDAY -> "四"
-            Calendar.FRIDAY -> "五"
-            Calendar.SATURDAY -> "六"
-            else -> "日"
-        }
+    private fun weekdayName(isoDayOfWeek: Int): String = when (isoDayOfWeek) {
+        1 -> "一"
+        2 -> "二"
+        3 -> "三"
+        4 -> "四"
+        5 -> "五"
+        6 -> "六"
+        else -> "日"
     }
 }

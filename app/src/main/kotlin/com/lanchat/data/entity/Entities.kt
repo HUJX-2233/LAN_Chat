@@ -31,7 +31,8 @@ data class ConversationEntity(
         ),
     ],
     indices = [
-        Index(value = ["convId", "seq", "outgoing"], unique = true),
+        // 去重只认 msgId 主键；(convId, seq) 只用于排序与乱序检测，不能唯一，
+        // 否则对端卸载重装后序号从 1 重来会把新消息判成重复。
         Index(value = ["convId", "seq"]),
     ],
 )

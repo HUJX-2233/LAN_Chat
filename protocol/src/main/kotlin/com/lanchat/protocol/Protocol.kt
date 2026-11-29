@@ -21,9 +21,6 @@ object Protocol {
 
     /** 设备显示名长度上限。 */
     const val MAX_NAME_CHARS: Int = 32
-
-    /** 报文正文中 URL 以外的纯数字字段上限，抵御异常大数（seq/ts）。 */
-    const val MAX_SEQ: Long = Long.MAX_VALUE
 }
 
 /** 报文类型，与 design.md §3 一致。 */
