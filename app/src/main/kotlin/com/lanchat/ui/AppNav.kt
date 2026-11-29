@@ -1,22 +1,26 @@
 package com.lanchat.ui
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.lanchat.data.Prefs
-import com.lanchat.ui.demo.DemoState
+import com.lanchat.link.EngineStatus
 import com.lanchat.ui.model.ChatHeaderUi
+import com.lanchat.ui.vm.LanChatViewModel
+import com.lanchat.util.Endpoint
 import com.lanchat.util.NetworkInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,13 +31,12 @@ private const val ROUTE_CHAT = "chat"
 
 /**
  * 应用内导航：会话列表 ↔ 聊天页 ↔ 新建会话。
- * W1 用 DemoState 假数据；W2 起换成真实 ViewModel。
+ * 数据全部来自 LanChatViewModel（真实 Room + UDP 链路），W1 的假数据已移除。
  */
 @Composable
 fun LanChatRoot() {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val demo = remember(scope) { DemoState(scope) }
+    val vm: LanChatViewModel = viewModel()
     val prefs = remember { Prefs(context) }
     val nav = rememberNavController()
 
@@ -43,47 +46,85 @@ fun LanChatRoot() {
     LaunchedEffect(Unit) {
         localIp = withContext(Dispatchers.IO) { NetworkInfo.localIpv4(context) }
     }
-    val localAddress = (localIp ?: "未连接局域网") + ":" + prefs.localPort
+
+    val boundPort by vm.boundPort.collectAsStateWithLifecycle()
+    val port = if (boundPort > 0) boundPort else prefs.localPort
+    val localAddress = (localIp ?: "未连接局域网") + ":" + port
+
+    val conversations by vm.conversations.collectAsStateWithLifecycle()
+    val online by vm.online.collectAsStateWithLifecycle()
+    val activeConvId by vm.activeConvId.collectAsStateWithLifecycle()
+
+    var connectInput by remember { mutableStateOf(defaultPeerInput(prefs)) }
+    var connectError by remember { mutableStateOf<String?>(null) }
+    var connecting by remember { mutableStateOf(false) }
 
     NavHost(navController = nav, startDestination = ROUTE_LIST) {
         composable(ROUTE_LIST) {
             ConversationListScreen(
-                conversations = demo.conversations,
+                conversations = conversations,
                 localAddress = localAddress,
-                onOpen = { nav.navigate(ROUTE_CHAT + "/" + Uri.encode(it)) },
-                onNewConversation = { nav.navigate(ROUTE_CONNECT) },
+                onOpen = { nav.navigate(chatRoute(it)) },
+                onNewConversation = {
+                    connectError = null
+                    nav.navigate(ROUTE_CONNECT)
+                },
                 onSettings = { showSettings = true },
             )
         }
+
         composable(
             route = ROUTE_CHAT + "/{convId}",
             arguments = listOf(navArgument("convId") { type = NavType.StringType }),
         ) { entry ->
-            val convId = entry.arguments?.getString("convId") ?: DemoState.peerId
+            val convId = entry.arguments?.getString("convId").orEmpty()
+            val messagesFlow = remember(convId) { vm.openConversation(convId) }
+            val messages by messagesFlow.collectAsStateWithLifecycle()
+            val conversation by remember(convId) { vm.conversation(convId) }
+                .collectAsStateWithLifecycle(initialValue = null)
+
             ChatScreen(
                 header = ChatHeaderUi(
-                    peerName = demo.peerName,
-                    peerAddress = demo.peerAddress,
-                    online = demo.online,
+                    peerName = conversation?.peerName ?: prefs.peerName.ifBlank { "对端" },
+                    peerAddress = conversation?.let { it.peerIp + ":" + it.peerPort } ?: "未连接",
+                    online = online && activeConvId == convId,
                 ),
-                messages = demo.messages(convId),
+                messages = messages,
                 onBack = { nav.popBackStack() },
-                onSend = { demo.send(convId, it) },
+                onSend = { text ->
+                    vm.send(convId, text) { message ->
+                        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                onResend = { msgId -> vm.resendNow(msgId) },
             )
         }
+
         composable(ROUTE_CONNECT) {
             ConnectScreen(
                 localAddress = localAddress,
-                addressInput = demo.connectInput,
-                error = demo.connectError,
+                addressInput = connectInput,
+                error = connectError,
+                connecting = connecting,
                 onAddressChange = {
-                    demo.connectInput = it
-                    demo.connectError = null
+                    connectInput = it
+                    connectError = null
                 },
                 onConnect = {
-                    if (demo.connect()) {
-                        nav.popBackStack()
-                        nav.navigate(ROUTE_CHAT + "/" + Uri.encode("peer@" + demo.peerAddress))
+                    val parsed = Endpoint.parse(connectInput)
+                    if (parsed == null) {
+                        connectError = "地址格式应为 IP:端口，例如 192.168.1.45:50001"
+                    } else if (!connecting) {
+                        connecting = true
+                        vm.connect(parsed.host, parsed.port) { result ->
+                            connecting = false
+                            result.onSuccess { convId ->
+                                nav.popBackStack()
+                                nav.navigate(chatRoute(convId))
+                            }.onFailure {
+                                connectError = (vm.status.value as? EngineStatus.Error)?.message ?: "连接失败"
+                            }
+                        }
                     }
                 },
                 onBack = { nav.popBackStack() },
@@ -95,3 +136,8 @@ fun LanChatRoot() {
         SettingsDialog(prefs = prefs, onDismiss = { showSettings = false })
     }
 }
+
+private fun chatRoute(convId: String): String = ROUTE_CHAT + "/" + Uri.encode(convId)
+
+private fun defaultPeerInput(prefs: Prefs): String =
+    if (prefs.peerHost.isBlank()) "" else prefs.peerHost + ":" + prefs.peerPort

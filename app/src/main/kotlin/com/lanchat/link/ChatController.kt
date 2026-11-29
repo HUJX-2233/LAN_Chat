@@ -1,0 +1,141 @@
+package com.lanchat.link
+
+import com.lanchat.data.Prefs
+import com.lanchat.protocol.link.PeerLink
+import com.lanchat.protocol.link.PeerLinkConfig
+import com.lanchat.protocol.model.ChatMessage
+import com.lanchat.protocol.model.Conversation
+import com.lanchat.protocol.store.ChatStore
+import com.lanchat.protocol.time.Clock
+import com.lanchat.protocol.time.SystemClock
+import com.lanchat.protocol.transport.UdpTransport
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.BindException
+
+/** 链路状态，供 UI 展示连接中/已连接/错误。 */
+sealed interface EngineStatus {
+    data object Idle : EngineStatus
+    data object Connecting : EngineStatus
+    data object Connected : EngineStatus
+    data class Error(val message: String) : EngineStatus
+}
+
+/**
+ * 应用层链路控制器：拥有 Transport 与 PeerLink 的生命周期，向 UI 暴露数据流。
+ * 当前原型只支持单对端（plan.md P2：多会话并行推送不做）。
+ */
+class ChatController(
+    private val store: ChatStore,
+    private val prefs: Prefs,
+    private val scope: CoroutineScope,
+    private val clock: Clock = SystemClock,
+) {
+    private val _online = MutableStateFlow(false)
+    val online: StateFlow<Boolean> = _online.asStateFlow()
+
+    private val _status = MutableStateFlow<EngineStatus>(EngineStatus.Idle)
+    val status: StateFlow<EngineStatus> = _status.asStateFlow()
+
+    /** 实际绑定的本地端口；未连接时为 0，UI 回落显示配置端口。 */
+    private val _boundPort = MutableStateFlow(0)
+    val boundPort: StateFlow<Int> = _boundPort.asStateFlow()
+
+    private val _activeConvId = MutableStateFlow<String?>(null)
+    val activeConvId: StateFlow<String?> = _activeConvId.asStateFlow()
+
+    val conversations: Flow<List<Conversation>> = store.observeConversations()
+
+    private var link: PeerLink? = null
+    private var transport: UdpTransport? = null
+
+    fun messages(convId: String): Flow<List<ChatMessage>> = store.observeMessages(convId)
+
+    /**
+     * 绑定本地端口并连到对端。端口被占用时返回失败并给出可操作提示（F-02）。
+     */
+    suspend fun connect(host: String, port: Int): Result<String> {
+        disconnect()
+        _status.value = EngineStatus.Connecting
+        return withContext(Dispatchers.IO) {
+            try {
+                val udp = UdpTransport.open(prefs.localPort)
+                val convId = Prefs.conversationId(host, port)
+                store.openConversation(
+                    id = convId,
+                    peerName = prefs.peerName.ifBlank { host },
+                    peerIp = host,
+                    peerPort = port,
+                )
+                val peerLink = PeerLink(
+                    convId = convId,
+                    deviceId = prefs.deviceId,
+                    deviceName = prefs.deviceName,
+                    peerHost = host,
+                    peerPort = port,
+                    store = store,
+                    transport = udp,
+                    clock = clock,
+                    config = PeerLinkConfig(),
+                    scope = scope,
+                )
+                peerLink.onPeerName = { name ->
+                    scope.launch { store.openConversation(convId, name, host, port) }
+                }
+                peerLink.start()
+
+                transport = udp
+                link = peerLink
+                _boundPort.value = udp.localPort
+                _activeConvId.value = convId
+                prefs.peerHost = host
+                prefs.peerPort = port
+                scope.launch { peerLink.online.collect { _online.value = it } }
+                _status.value = EngineStatus.Connected
+                Result.success(convId)
+            } catch (e: BindException) {
+                val message = "本地端口 " + prefs.localPort + " 被占用，请在设置里换一个端口"
+                _status.value = EngineStatus.Error(message)
+                Result.failure(e)
+            } catch (e: Exception) {
+                val message = "连接失败：" + (e.message ?: e.javaClass.simpleName)
+                _status.value = EngineStatus.Error(message)
+                Result.failure(e)
+            }
+        }
+    }
+
+    /** 发送一条消息；参数非法时抛 IllegalArgumentException（协议层唯一异常出口）。 */
+    suspend fun send(convId: String, text: String) {
+        val peerLink = link ?: throw IllegalStateException("请先建立连接")
+        check(activeConvId.value == convId) { "当前会话已断开，请重新连接" }
+        peerLink.send(text)
+    }
+
+    fun resendNow(msgId: String) {
+        link?.resendNow(msgId)
+    }
+
+    fun clearError() {
+        if (_status.value is EngineStatus.Error) {
+            _status.value = if (link != null) EngineStatus.Connected else EngineStatus.Idle
+        }
+    }
+
+    fun disconnect() {
+        link?.close()
+        transport?.close()
+        link = null
+        transport = null
+        _online.value = false
+        _boundPort.value = 0
+        _activeConvId.value = null
+        _status.value = EngineStatus.Idle
+    }
+}

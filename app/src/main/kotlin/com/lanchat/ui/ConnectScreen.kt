@@ -50,6 +50,7 @@ fun ConnectScreen(
     localAddress: String,
     addressInput: String,
     error: String?,
+    connecting: Boolean = false,
     onAddressChange: (String) -> Unit,
     onConnect: () -> Unit,
     onBack: () -> Unit,
@@ -123,11 +124,16 @@ fun ConnectScreen(
             Spacer(Modifier.height(18.dp))
             Button(
                 onClick = onConnect,
+                enabled = !connecting,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = RoundedCornerShape(11.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = BrandBlue),
             ) {
-                Text("连接", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    if (connecting) "连接中…" else "连接",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
 
             Spacer(Modifier.height(18.dp))

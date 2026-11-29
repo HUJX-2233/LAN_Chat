@@ -68,6 +68,31 @@
 | `FaultInjector` | 丢包/重复/延迟注入，固定随机种子；仅 Debug 注入 |
 | 测试 | `PeerLinkReliabilityTest` 11 例：B-01~B-08、C-02、heartbeat、A-05（链路级坏包） |
 
+### M2 · W2 门禁 G1（单链路打通）
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `ChatController`（Transport/PeerLink 生命周期）、`LanChatViewModel`（真实数据流）、`AppNav` 接真实链路；删除 W1 的 `DemoState` |
+| 数据绑定 | Room 会话/消息 → 会话列表预览与聊天页气泡；发送即落库（PENDING）→ 后台发出 → 收到 ACK 变"已确认" |
+| 真实链路验证 | 模拟器 App ↔ 宿主 Node 对端（`10.0.2.2:50002`）：HELLO 互通、对端名"宿主对端"显示、消息 ACK、双向收发 |
+| 自动化验证 | `UdpLoopbackIntegrationTest`：两个真实 `UdpTransport`（随机端口，127.0.0.1）双向各发消息、全部 ACKED（23 个 protocol 单测全绿） |
+| 持久化验证 | 强杀进程重启后，会话与消息仍在（列表预览"宿主对端回复 #1"） |
+| 截图 | `docs/screens/m2-chat-connected.png`、`docs/screens/m2-list.png` |
+| 门禁结论 | **G1 通过（以"本机双端点"替代双真机，见 I-07）** |
+
+#### G1 验证方式说明（I-07）
+
+现场没有第二台真机，链路证据分三层：
+1. **协议层**：真实 UDP 回环集成测试，覆盖 bind/收包/ACK/重传；
+2. **应用层**：模拟器 App 与宿主 Node 对端互通，覆盖 UI、Room、HELLO 名字、在线状态；
+3. **真机**：待有空闲设备时按 test-plan.md A/B 组抽验；答辩前必须补测，报告如实标注。
+
+### 环境问题（续）
+
+### E-004 · 用 adb 给输入框打中文
+- **现象**：`adb shell input text` 只支持 ASCII，中文无法直接注入。
+- **处置**：App→对端方向用 ASCII 文本验证；中文正文由宿主对端下发，App 正确渲染并回 ACK。中文字节级正确性由 `FrameCodecTest` 与 A/B 组用例覆盖。
+
 ---
 
 ## 4 缺陷记录
@@ -117,6 +142,7 @@
 
 ## 6 待办（下一步）
 
-1. 补充聊天页、新建会话页截图，关闭 M1；
-2. 提交 M1 里程碑；
-3. M2：`ChatController` + ViewModel 接真实 UDP 链路，替换 `DemoState`。
+1. M3：四态 UI 与重试次数联动真实状态（已具备数据源，补"催一下"按钮实测）；
+2. M4：前台服务（`connectedDevice`）+ 常驻通知 + 进程重启自动续传 + 在线状态；
+3. M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动）；
+4. M6：全量回归、文档定稿、Release 包与演示脚本。
