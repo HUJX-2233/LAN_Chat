@@ -38,6 +38,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lanchat.ui.components.EmptyState
 import com.lanchat.ui.components.PeerAvatar
+import com.lanchat.ui.components.WarnSurface
+import com.lanchat.ui.components.WarnText
 import com.lanchat.ui.model.ConversationUi
 import com.lanchat.ui.theme.BrandBlue
 import com.lanchat.ui.theme.HairLine
@@ -50,11 +52,14 @@ import com.lanchat.ui.theme.TextSecondary
 /**
  * 会话列表（UI 原型第 1、5 屏）：本机地址卡片 + 会话行 + 空态 + 新建按钮。
  * 未读数按 P2 不做（plan.md §2），避免超范围。
+ *
+ * @param notificationDenied 通知权限被拒：提示"后台保活仍生效，但通知栏看不到"，不阻塞使用（D-05）。
  */
 @Composable
 fun ConversationListScreen(
     conversations: List<ConversationUi>,
     localAddress: String,
+    notificationDenied: Boolean = false,
     onOpen: (String) -> Unit,
     onNewConversation: () -> Unit,
     onSettings: () -> Unit,
@@ -85,6 +90,10 @@ fun ConversationListScreen(
                     Toast.makeText(context, "已复制本机地址", Toast.LENGTH_SHORT).show()
                 },
             )
+
+            if (notificationDenied) {
+                NotificationDeniedHint()
+            }
 
             if (conversations.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -147,6 +156,27 @@ private fun LocalAddressCard(localAddress: String, onCopy: () -> Unit) {
             fontWeight = FontWeight.SemiBold,
             color = BrandBlue,
             modifier = Modifier.clickable(onClick = onCopy).padding(horizontal = 4.dp, vertical = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun NotificationDeniedHint() {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(WarnSurface)
+            .padding(horizontal = 11.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("⚠", fontSize = 11.sp, color = WarnText)
+        Spacer(Modifier.size(6.dp))
+        Text(
+            "通知权限未开启：后台连接仍会保持，但通知栏看不到运行状态",
+            fontSize = 10.5.sp,
+            color = WarnText,
         )
     }
 }

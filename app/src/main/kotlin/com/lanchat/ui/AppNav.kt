@@ -32,9 +32,11 @@ private const val ROUTE_CHAT = "chat"
 /**
  * 应用内导航：会话列表 ↔ 聊天页 ↔ 新建会话。
  * 数据全部来自 LanChatViewModel（真实 Room + UDP 链路），W1 的假数据已移除。
+ *
+ * @param notificationDenied 通知权限被拒时为 true：只降级提示，不阻塞收发（D-05）。
  */
 @Composable
-fun LanChatRoot() {
+fun LanChatRoot(notificationDenied: Boolean = false) {
     val context = LocalContext.current
     val vm: LanChatViewModel = viewModel()
     val prefs = remember { Prefs(context) }
@@ -45,6 +47,11 @@ fun LanChatRoot() {
 
     LaunchedEffect(Unit) {
         localIp = withContext(Dispatchers.IO) { NetworkInfo.localIpv4(context) }
+    }
+
+    // 进程重启/冷启动：有上次对端地址就恢复链路，并续传未确认消息（development.md §6.5）。
+    LaunchedEffect(Unit) {
+        vm.restoreLastConnection()
     }
 
     val boundPort by vm.boundPort.collectAsStateWithLifecycle()
@@ -64,6 +71,7 @@ fun LanChatRoot() {
             ConversationListScreen(
                 conversations = conversations,
                 localAddress = localAddress,
+                notificationDenied = notificationDenied,
                 onOpen = { nav.navigate(chatRoute(it)) },
                 onNewConversation = {
                     connectError = null

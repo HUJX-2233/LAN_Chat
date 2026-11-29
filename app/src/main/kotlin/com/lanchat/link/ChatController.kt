@@ -1,5 +1,6 @@
 package com.lanchat.link
 
+import android.util.Log
 import com.lanchat.data.Prefs
 import com.lanchat.protocol.link.PeerLink
 import com.lanchat.protocol.link.PeerLinkConfig
@@ -18,6 +19,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.net.BindException
 
@@ -58,6 +61,9 @@ class ChatController(
     private var transport: UdpTransport? = null
     private var onlineJob: Job? = null
 
+    /** 连接与断开串行化：UI 连点、聊天页自动重连、服务恢复可能同时触发。 */
+    private val connectMutex = Mutex()
+
     fun messages(convId: String): Flow<List<ChatMessage>> = store.observeMessages(convId)
 
     fun lastMessage(convId: String): Flow<ChatMessage?> = store.observeLastMessage(convId)
@@ -67,19 +73,36 @@ class ChatController(
      * 横幅也不能说"每 30 秒自动重试"。
      */
     suspend fun ensureConnected(convId: String) {
-        if (_activeConvId.value == convId && link != null) return
+        if (link != null && _activeConvId.value == convId) return
         val conversation = store.conversation(convId) ?: return
         if (conversation.peerIp.isBlank() || conversation.peerPort !in 1..65535) return
         connect(conversation.peerIp, conversation.peerPort)
     }
 
     /**
-     * 绑定本地端口并连到对端。端口被占用时返回失败并给出可操作提示（F-02）。
+     * 进程重启后恢复上次链路（development.md §6.5）：有上次对端地址就直接重连，
+     * `PeerLink.start()` 会读 `pendingOutgoing` 自动续传。
      */
-    suspend fun connect(host: String, port: Int): Result<String> {
-        disconnect()
+    suspend fun restoreLastConnection(): Result<String>? {
+        if (link != null) return null
+        val host = prefs.peerHost
+        val port = prefs.peerPort
+        if (host.isBlank() || port !in 1..65535) return null
+        return connect(host, port)
+    }
+
+    /**
+     * 绑定本地端口并连到对端。端口被占用时返回失败并给出可操作提示（F-02）。
+     * 已连到同一对端时直接返回，不重建 socket。
+     */
+    suspend fun connect(host: String, port: Int): Result<String> = connectMutex.withLock {
+        val targetConvId = Prefs.conversationId(host, port)
+        if (link != null && _activeConvId.value == targetConvId && _status.value is EngineStatus.Connected) {
+            return@withLock Result.success(targetConvId)
+        }
+        disconnectLocked()
         _status.value = EngineStatus.Connecting
-        return withContext(Dispatchers.IO) {
+        withContext(Dispatchers.IO) {
             var udp: UdpTransport? = null
             try {
                 udp = UdpTransport.open(prefs.localPort)
@@ -105,6 +128,8 @@ class ChatController(
                 peerLink.onPeerName = { name ->
                     scope.launch { store.openConversation(convId, name, host, port) }
                 }
+                // 五类链路事件打到 Logcat，演示时可用 adb logcat -s LANChat/Link 讲时序。
+                peerLink.logger = { line -> Log.i(TAG, line) }
                 peerLink.start()
 
                 transport = udp
@@ -121,15 +146,8 @@ class ChatController(
                 Result.success(convId)
             } catch (e: CancellationException) {
                 // 连接被取消（退出页面/进程回收）：已 bind 的 socket 必须关掉。
-                link?.close()
+                disconnectLocked()
                 udp?.close()
-                link = null
-                transport = null
-                onlineJob?.cancel()
-                onlineJob = null
-                _boundPort.value = 0
-                _activeConvId.value = null
-                _status.value = EngineStatus.Idle
                 throw e
             } catch (e: BindException) {
                 udp?.close()
@@ -162,7 +180,17 @@ class ChatController(
         }
     }
 
+    companion object {
+        const val TAG = "LANChat/Link"
+    }
+
+    /** 主动断开：UI 退出、切换对端时调用。 */
     fun disconnect() {
+        disconnectLocked()
+    }
+
+    /** 不取锁的断开实现；[connect] 已在 connectMutex 内，不能再重入。 */
+    private fun disconnectLocked() {
         onlineJob?.cancel()
         onlineJob = null
         link?.close()

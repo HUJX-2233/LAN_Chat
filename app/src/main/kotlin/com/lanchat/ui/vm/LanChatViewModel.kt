@@ -8,6 +8,7 @@ import com.lanchat.link.ChatController
 import com.lanchat.link.EngineStatus
 import com.lanchat.protocol.model.ChatMessage
 import com.lanchat.protocol.model.Conversation
+import com.lanchat.service.ChatService
 import com.lanchat.ui.model.ConversationUi
 import com.lanchat.ui.model.MessageUi
 import com.lanchat.ui.util.TimeFormat
@@ -73,11 +74,27 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun ensureConnected(convId: String) {
-        viewModelScope.launch { controller.ensureConnected(convId) }
+        viewModelScope.launch {
+            controller.ensureConnected(convId)
+            if (controller.activeConvId.value == convId) ChatService.start(getApplication())
+        }
+    }
+
+    /** 冷启动恢复上次链路；恢复成功则同步拉起前台服务。 */
+    fun restoreLastConnection() {
+        viewModelScope.launch {
+            val restored = controller.restoreLastConnection()
+            if (restored?.isSuccess == true) ChatService.start(getApplication())
+        }
     }
 
     fun connect(host: String, port: Int, onResult: (Result<String>) -> Unit) {
-        viewModelScope.launch { onResult(controller.connect(host, port)) }
+        viewModelScope.launch {
+            val result = controller.connect(host, port)
+            // 链路建立后立刻转前台服务：熄屏/切后台时进程不被回收（M4 / G3）。
+            if (result.isSuccess) ChatService.start(getApplication())
+            onResult(result)
+        }
     }
 
     fun send(convId: String, text: String, onError: (String) -> Unit) {

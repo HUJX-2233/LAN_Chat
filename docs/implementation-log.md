@@ -97,6 +97,30 @@
 2. **应用层**：模拟器 App 与宿主 Node 对端互通，覆盖 UI、Room、HELLO 名字、在线状态；
 3. **真机**：待有空闲设备时按 test-plan.md A/B 组抽验；答辩前必须补测，报告如实标注。
 
+### M4 · W4 门禁 G3（后台可用）
+
+| 项 | 结果 |
+|---|---|
+| 产物 | `ChatService` 真实前台服务（通知渠道 + 链路状态通知 + 手动恢复链路）、`ServiceStatusText`、`MainActivity` 通知权限申请与降级、`ChatController.restoreLastConnection()` 与连接串行化 |
+| 构建 | `./gradlew :app:assembleDebug` 成功，APK 10.1MB，`apksigner verify` 通过 |
+| 单测 | **42 个全绿**（protocol 35 + app 7）；新增 `ServiceStatusTextTest` 4 例 |
+| 前台服务 | `dumpsys activity services` 显示 `ChatService` 运行；`dumpsys notification` 显示 `ONGOING\|NO_CLEAR\|FOREGROUND_SERVICE`，渠道 `lanchat_link` |
+| 锁屏收消息 | 屏幕 `mWakefulness=Asleep` 期间心跳每 10s 正常发送；对端推送 DATA 后本机 **4ms 内回 ACK**，解锁后消息在列表中可见 |
+| 杀进程续传 | 离线时发一条停在 RETRYING → `am force-stop`（pid 2772→4126）→ 重启 App 自动重连，第 7 次重试收到 ACK，UI 显示 ✓✓ |
+| 通知权限降级 | 拒绝通知权限后服务照常运行，列表页出现"通知权限未开启：后台连接仍会保持，但通知栏看不到运行状态" |
+| 截图 | `docs/screens/m4-notification.png`（通知栏常驻）、`docs/screens/m4-degraded.png`（权限降级） |
+| 门禁结论 | **G3 通过（自动化 + 模拟器口径）**；真机 Doze 与真机锁屏留待 W6 终验复测 |
+
+#### M4 实现要点
+
+| 点 | 说明 |
+|---|---|
+| 服务职责 | 只做"钉住进程 + 显示状态"，链路与心跳仍在 `ChatController` 的进程级 scope，避免服务与链路两套生命周期 |
+| 恢复时机 | `MainActivity` 冷启动 + 服务 `START_STICKY` 重启各调一次 `restoreLastConnection()`，内部按 `prefs.peerHost/peerPort` 重连并续传 |
+| 连接串行化 | `connect()` 用 `Mutex` 包住"断开 + 建链"，UI 连点、聊天页自动重连、服务恢复并发时不会建出两个 socket；已连同一对端时直接返回 |
+| 端口占用 | 服务恢复失败会 `stopSelf()`，不会留下一个"通知写着已连接、实际没链路"的僵尸服务 |
+| 权限降级 | Android 13+ 未授权时 `startForeground` 仍可执行，仅通知不可见；UI 用 Compose 可观察状态显示降级横幅 |
+
 ### 环境问题（续）
 
 ### E-004 · 用 adb 给输入框打中文
@@ -159,7 +183,14 @@
 - `lastResendAllAt`/`cooldownPullScheduled` 并入 mutex；`deviceId` 改 `by lazy`；出站消息时间戳改取大；时间格式化改 `java.time`（线程安全）；头像哈希改 `Math.floorMod`；会话预览改用"最后一条"专用查询；聊天消息流由 `selectedConv` 派生（不在组合期改状态）；`InetAddress` 缓存；删除死常量 `MAX_SEQ`；"催一下"只对已发出过的消息显示。
 
 ### D-011 · 前台服务权限（评审 R-003，P1，M4 前必须处理）
-- **修复**：清单增加 `CHANGE_NETWORK_STATE`（Android 14+ 的 `connectedDevice` 前台服务要求并发能力权限之一）。实际启动验证放到 M4。
+- **修复**：清单增加 `CHANGE_NETWORK_STATE`（Android 14+ 的 `connectedDevice` 前台服务要求并发能力权限之一）；M4 已实装 `ChatService`（通知渠道 + `startForeground` + `START_STICKY` 恢复链路）并在模拟器验证。
+
+### D-012 · 通知权限拒绝后降级提示不显示（M4 自测发现）
+- **现象**：拒绝 Android 13+ 通知权限后，列表页的降级横幅始终不出现，日志里却已有"未授予通知权限"记录。
+- **根因**：`MainActivity.permissionDenied` 是普通 `var` 字段，权限回调改它不会触发 Compose 重组。
+- **修复**：改为 `by mutableStateOf(false)`，让 `LanChatRoot(notificationDenied = ...)` 能观察到变化。
+- **回归**：模拟器拒绝权限后横幅正常显示（截图 `m4-degraded.png`）；`ServiceStatusTextTest` 覆盖文案状态映射。
+
 
 #### 第二轮评审（`docs/code-review-64a13ce.md`）处理结果
 
@@ -206,7 +237,8 @@
 
 ## 6 待办（下一步）
 
-1. M3：四态 UI 与重试次数联动真实状态（数据源已通，补"催一下"按钮与离线横幅实测）；
-2. M4：前台服务（`connectedDevice`）+ 常驻通知 + 进程重启自动续传 + 在线状态 + peers 表实装；
+1. ~~M3：四态 UI 与重试次数联动真实状态~~（已完成，G2 通过）；
+2. ~~M4：前台服务 + 常驻通知 + 进程重启自动续传 + 在线状态~~（已完成，G3 通过；`peers` 表实装仍待做）；
 3. M5：边界与异常（超长、非法 IP、端口占用、连点 50 次、1000 条滚动、pending 上限、会话合并）；
-4. M6：全量回归、文档定稿、Release 包与演示脚本、文案抽资源、instrumentation 用例。
+4. M6：全量回归、文档定稿、Release 包与演示脚本、文案抽资源、instrumentation 用例；
+5. 真机验证：G1/G3 的"两真机"证据仍缺，答辩前必须补测（I-07）。

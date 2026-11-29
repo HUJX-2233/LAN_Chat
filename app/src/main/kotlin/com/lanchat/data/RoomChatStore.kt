@@ -70,6 +70,31 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         messageDao.find(msgId)?.toModel() ?: entity.toModel()
     }
 
+    override suspend fun appendOutgoing(
+        msgId: String,
+        convId: String,
+        body: String,
+        ts: Long,
+    ): ChatMessage = db.withTransaction {
+        val conv = convDao.find(convId) ?: error("conversation not found: " + convId)
+        val seq = conv.lastSeq + 1
+        convDao.updateLastSeq(convId, seq)
+        val entity = MessageEntity(
+            msgId = msgId,
+            convId = convId,
+            seq = seq,
+            body = body,
+            tsSent = ts,
+            tsReceived = ts,
+            outgoing = true,
+            status = MessageStatus.PENDING.name,
+            attempts = 0,
+        )
+        messageDao.insertIgnore(entity)
+        convDao.raiseLastMsgAt(convId, ts)
+        messageDao.find(msgId)?.toModel() ?: entity.toModel()
+    }
+
     override suspend fun updateStatus(msgId: String, status: MessageStatus, attempts: Int) {
         db.withTransaction {
             val current = messageDao.find(msgId) ?: return@withTransaction
