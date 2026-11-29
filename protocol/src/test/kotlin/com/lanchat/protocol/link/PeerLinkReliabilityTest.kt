@@ -65,7 +65,11 @@ class PeerLinkReliabilityTest {
 
         fun sentOf(type: FrameType): List<Pair<Frame, Long>> = sent.filter { it.first.type == type }
 
-        override fun close() = Unit
+        var closed = false
+
+        override fun close() {
+            closed = true
+        }
     }
 
     private class Harness(scope: TestScope) {
@@ -315,6 +319,59 @@ class PeerLinkReliabilityTest {
 
         assertEquals(1, h.storeB.messages(CONV).size)
         assertEquals("after-garbage", h.storeB.messages(CONV).single().msgId)
+    }
+
+    @Test
+    fun d06_关闭后心跳与重发全部停止() = runTest {
+        val h = Harness(this)
+        h.start(this)
+        h.transportA.peer = null
+        h.linkA.send("关闭前的最后一条")
+        advanceTimeBy(3_000)
+        runCurrent()
+        val sentBeforeClose = h.transportA.sent.size
+        assertTrue("关闭前应有过发送", sentBeforeClose > 0)
+
+        h.linkA.close()
+        advanceTimeBy(120_000)
+        runCurrent()
+
+        assertEquals("关闭后不应再有任何发包（含心跳）", sentBeforeClose, h.transportA.sent.size)
+        assertTrue("close 必须关闭 transport", h.transportA.closed)
+        assertFalse("关闭后不再在线", h.linkA.online.value)
+    }
+
+    @Test
+    fun d06b_关闭幂等且之后不允许发送() = runTest {
+        val h = Harness(this)
+        h.start(this)
+
+        h.linkA.close()
+        h.linkA.close()
+        h.transportA.close()
+
+        var rejected = false
+        try {
+            h.linkA.send("关闭后发送")
+        } catch (_: IllegalStateException) {
+            rejected = true
+        } catch (_: IllegalArgumentException) {
+            rejected = true
+        }
+        assertTrue("关闭后 send 必须被拒绝", rejected)
+    }
+
+    @Test
+    fun start幂等_重复启动不会产生第二套心跳() = runTest {
+        val h = Harness(this)
+        h.start(this)
+        h.linkA.start()
+        h.linkA.start()
+        advanceTimeBy(10_500)
+        runCurrent()
+
+        // 一个心跳周期内应只有 1 个 PING；重复 start 不生效。
+        assertEquals(1, h.transportA.sentOf(FrameType.PING).size)
     }
 
     companion object {

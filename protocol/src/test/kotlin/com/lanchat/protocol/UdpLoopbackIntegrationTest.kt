@@ -71,6 +71,16 @@ class UdpLoopbackIntegrationTest {
             assertEquals("B 侧回一条", receivedOnA.single().body)
             assertEquals((1L..5L).toList(), storeB.messages(convB).filter { !it.outgoing }.map { it.seq })
             assertTrue(linkA.online.value && linkB.online.value)
+
+            // 低延迟目标：本机回环下 20 条消息的平均确认时间应 < 100ms（真实 LAN 需真机复测）。
+            repeat(20) { index -> linkA.send("延迟样本 " + index) }
+            val startedAt = System.nanoTime()
+            waitUntil("25 条出站消息全部 ACKED", timeoutMs = 5_000) {
+                storeA.messages(convA).count { it.outgoing && it.status == MessageStatus.ACKED } == 25
+            }
+            val elapsedMs = (System.nanoTime() - startedAt) / 1_000_000
+            println("[latency] 20 条本机回环消息全部确认耗时 " + elapsedMs + "ms，平均 " + (elapsedMs / 20) + "ms/条")
+            assertTrue("本机回环 20 条应在 2s 内全部确认，实际 " + elapsedMs + "ms", elapsedMs < 2_000)
         } finally {
             linkA.close()
             linkB.close()
