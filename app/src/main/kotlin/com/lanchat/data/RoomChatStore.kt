@@ -176,6 +176,11 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         convDao.raiseLastMsgAt(convId, lastMsgAt)
     }
 
+    override suspend fun deleteConversation(convId: String) = db.withTransaction {
+        // 外键 onDelete = CASCADE：删会话会一并删掉它的消息。
+        convDao.delete(convId)
+    }
+
     override suspend fun close() {
         db.close()
     }

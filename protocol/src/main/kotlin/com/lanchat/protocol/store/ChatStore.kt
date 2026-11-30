@@ -84,5 +84,8 @@ interface ChatStore {
     /** 更新会话最后活跃时间（收到消息时调用）。 */
     suspend fun touchConversation(convId: String, lastMsgAt: Long)
 
+    /** 删除一个会话及其消息（「忘记这个对端」）。级联删除由外键约束保证。 */
+    suspend fun deleteConversation(convId: String)
+
     suspend fun close()
 }

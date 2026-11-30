@@ -51,4 +51,43 @@ class EndpointTest {
         assertFalse(Endpoint.isValidPort("0"))
         assertFalse(Endpoint.isValidPort("65536"))
     }
+
+    // ---------------------------------------------------------- 宽松解析（粘贴/扫码）
+
+    @Test
+    fun 宽松解析能从整句里捞出地址() {
+        val cases = listOf(
+            "192.168.1.45:50001" to "192.168.1.45:50001",
+            "  192.168.1.45:50001  " to "192.168.1.45:50001",
+            "我的地址是 192.168.1.45:50001，你连一下" to "192.168.1.45:50001",
+            "地址\n192.168.1.45:50001\n" to "192.168.1.45:50001",
+            "[链接] 192.168.1.45:50001 复制打开" to "192.168.1.45:50001",
+        )
+        cases.forEach { (input, expected) ->
+            assertEquals("输入: " + input, expected, Endpoint.parseLenient(input)?.toString())
+        }
+    }
+
+    @Test
+    fun 只有IP时用默认端口补齐() {
+        assertEquals("192.168.1.45:50001", Endpoint.parseLenient("192.168.1.45")?.toString())
+        assertEquals(
+            "192.168.1.45:50002",
+            Endpoint.parseLenient("对方 IP：192.168.1.45", defaultPort = 50002)?.toString(),
+        )
+    }
+
+    @Test
+    fun 宽松解析不会把非法IP当成地址() {
+        assertNull("无 IP", Endpoint.parseLenient("对方不在线"))
+        assertNull("非法段", Endpoint.parseLenient("999.1.1.1:50001"))
+        assertNull("空串", Endpoint.parseLenient("   "))
+    }
+
+    @Test
+    fun 宽松解析遇到非法端口时退回默认端口() {
+        // 端口 99999 越界：宁可退回默认端口，也不要直接失败——
+        // 两台设备用同一端口的场景占绝大多数。
+        assertEquals("192.168.1.45:50001", Endpoint.parseLenient("192.168.1.45:99999")?.toString())
+    }
 }

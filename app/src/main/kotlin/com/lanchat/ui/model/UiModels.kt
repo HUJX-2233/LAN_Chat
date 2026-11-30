@@ -27,3 +27,11 @@ data class ChatHeaderUi(
     val peerAddress: String,
     val online: Boolean,
 )
+
+/** 新建会话页的「最近连接过」一行：点一下直接把地址填进输入框。 */
+data class HistoryPeerUi(
+    val id: String,
+    val name: String,
+    /** `ip:port`，填进输入框用。 */
+    val address: String,
+)

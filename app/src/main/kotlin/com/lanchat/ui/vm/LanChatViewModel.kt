@@ -11,6 +11,7 @@ import com.lanchat.protocol.model.Conversation
 import com.lanchat.protocol.model.MessageOrder
 import com.lanchat.service.ChatService
 import com.lanchat.ui.model.ConversationUi
+import com.lanchat.ui.model.HistoryPeerUi
 import com.lanchat.ui.model.MessageUi
 import com.lanchat.ui.util.TimeFormat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -36,6 +37,8 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
 
     private val graph = (application as LanChatApp).graph
     private val controller: ChatController = graph.controller
+    /** 「忘记对端」需要删会话，直接走存储层。 */
+    private val store = graph.store
 
     val online: StateFlow<Boolean> = controller.online
     val status: StateFlow<EngineStatus> = controller.status
@@ -186,6 +189,33 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
 
     fun conversation(convId: String): Flow<Conversation?> =
         controller.conversations.map { list -> list.firstOrNull { it.id == convId } }
+
+    /**
+     * 新建会话页的「最近连接过」：复用会话表，按最后活跃时间倒序取前几个。
+     * 不需要为新功能加表——每个会话本来就对应一个连过的对端。
+     */
+    val recentPeers: StateFlow<List<HistoryPeerUi>> = controller.conversations
+        .map { list ->
+            list.take(5).map { conversation ->
+                val ip = conversation.peerIp
+                HistoryPeerUi(
+                    id = conversation.id,
+                    // 对方没发过 HELLO 名字时 peerName 就是 IP：此时不重复显示，改称「未知设备」。
+                    name = conversation.peerName
+                        .takeIf { it.isNotBlank() && it != ip && it != conversation.id }
+                        ?: "未知设备",
+                    address = ip + ":" + conversation.peerPort,
+                )
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 从历史里移除一条（只删会话记录，不动其它会话）。 */
+    fun forgetPeer(convId: String) {
+        viewModelScope.launch {
+            runCatching { store.deleteConversation(convId) }
+        }
+    }
 
     private data class ConversationRow(
         val conversation: Conversation,

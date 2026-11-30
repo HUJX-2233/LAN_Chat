@@ -73,7 +73,7 @@ fun LanChatRoot(
     val online by vm.online.collectAsStateWithLifecycle()
     val activeConvId by vm.activeConvId.collectAsStateWithLifecycle()
 
-    var connectInput by remember { mutableStateOf(defaultPeerInput(prefs)) }
+    var connectInput by remember { mutableStateOf("") }
     var connectError by remember { mutableStateOf<String?>(null) }
     var connecting by remember { mutableStateOf(false) }
 
@@ -131,24 +131,29 @@ fun LanChatRoot(
         }
 
         composable(ROUTE_CONNECT) {
+            val recentPeers by vm.recentPeers.collectAsStateWithLifecycle()
             ConnectScreen(
                 localAddress = localAddress,
+                localQrPayload = localAddress,
                 addressInput = connectInput,
                 error = connectError,
+                history = recentPeers,
                 connecting = connecting,
                 onAddressChange = {
                     connectInput = it
                     connectError = null
                 },
                 onConnect = {
-                    val parsed = Endpoint.parse(connectInput)
+                    // 宽松解析：粘贴/扫码来的脏文本也能捞出地址，不用用户先删干净。
+                    val parsed = Endpoint.parseLenient(connectInput, prefs.localPort)
                     if (parsed == null) {
-                        connectError = "地址格式应为 IP:端口，例如 192.168.1.45:50001"
+                        connectError = "没找到可用的地址，请让对方把地址发给你，或直接扫上方的码"
                     } else if (!connecting) {
                         connecting = true
                         vm.connect(parsed.host, parsed.port) { result ->
                             connecting = false
                             result.onSuccess { convId ->
+                                connectInput = ""
                                 nav.popBackStack()
                                 nav.navigate(chatRoute(convId))
                             }.onFailure {
@@ -158,6 +163,7 @@ fun LanChatRoot(
                     }
                 },
                 onBack = { nav.popBackStack() },
+                onForgetHistory = { vm.forgetPeer(it) },
             )
         }
     }
@@ -175,6 +181,3 @@ fun LanChatRoot(
 }
 
 private fun chatRoute(convId: String): String = ROUTE_CHAT + "/" + Uri.encode(convId)
-
-private fun defaultPeerInput(prefs: Prefs): String =
-    if (prefs.peerHost.isBlank()) "" else prefs.peerHost + ":" + prefs.peerPort
