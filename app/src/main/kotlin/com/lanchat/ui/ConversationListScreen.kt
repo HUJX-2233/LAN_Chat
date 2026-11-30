@@ -54,12 +54,14 @@ import com.lanchat.ui.theme.TextSecondary
  * 未读数按 P2 不做（plan.md §2），避免超范围。
  *
  * @param notificationDenied 通知权限被拒：提示"后台保活仍生效，但通知栏看不到"，不阻塞使用（D-05）。
+ * @param onNotificationSettings 点降级提示跳系统通知设置（R-402）。
  */
 @Composable
 fun ConversationListScreen(
     conversations: List<ConversationUi>,
     localAddress: String,
     notificationDenied: Boolean = false,
+    onNotificationSettings: () -> Unit = {},
     onOpen: (String) -> Unit,
     onNewConversation: () -> Unit,
     onSettings: () -> Unit,
@@ -92,7 +94,7 @@ fun ConversationListScreen(
             )
 
             if (notificationDenied) {
-                NotificationDeniedHint()
+                NotificationDeniedHint(onClick = onNotificationSettings)
             }
 
             if (conversations.isEmpty()) {
@@ -161,23 +163,26 @@ private fun LocalAddressCard(localAddress: String, onCopy: () -> Unit) {
 }
 
 @Composable
-private fun NotificationDeniedHint() {
+private fun NotificationDeniedHint(onClick: () -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp)
             .clip(RoundedCornerShape(11.dp))
             .background(WarnSurface)
+            .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("⚠", fontSize = 11.sp, color = WarnText)
         Spacer(Modifier.size(6.dp))
         Text(
-            "通知权限未开启：后台连接仍会保持，但通知栏看不到运行状态",
+            "通知权限未开启：后台连接仍会保持，点此去开启",
             fontSize = 10.5.sp,
             color = WarnText,
+            modifier = Modifier.weight(1f),
         )
+        Text("去设置", fontSize = 10.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
     }
 }
 

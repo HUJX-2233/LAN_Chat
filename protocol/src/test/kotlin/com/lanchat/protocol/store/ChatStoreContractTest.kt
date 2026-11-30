@@ -196,6 +196,16 @@ class ChatStoreContractTest {
         assertEquals("不得重复取到同一条", collected.size, collectedIds.size)
     }
 
+    @Test(timeout = 10_000)
+    fun 重复msgId调用appendOutgoing立即失败() = runBlocking {
+        val store = store()
+        store.appendOutgoing("dup-1", CONV, "第一次", 1_000)
+        val error = runCatching { store.appendOutgoing("dup-1", CONV, "第二次", 2_000) }.exceptionOrNull()
+        assertTrue("重复 msgId 必须显式失败而非静默返回旧消息: " + error, error is IllegalStateException)
+        assertEquals("失败的调用不得改变库内容", 1, store.messages(CONV).size)
+        assertEquals("第一条正文保持不变", "第一次", store.messages(CONV).single().body)
+    }
+
     companion object {
         private const val CONV = "conv-contract"
     }

@@ -90,7 +90,10 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             status = MessageStatus.PENDING.name,
             attempts = 0,
         )
-        messageDao.insertIgnore(entity)
+        val rowId = messageDao.insertIgnore(entity)
+        // msgId 是 UUID，撞号说明调用方复用了同一 id（例如重试逻辑写错）：
+        // 此时返回库里那条旧消息会让调用方以为"刚写进去了"，必须显式失败（R-406）。
+        check(rowId != -1L) { "appendOutgoing 收到重复 msgId：" + msgId }
         convDao.raiseLastMsgAt(convId, ts)
         messageDao.find(msgId)?.toModel() ?: entity.toModel()
     }

@@ -23,7 +23,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -40,6 +42,7 @@ class ChatService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observeJob: Job? = null
+    private var idleWatchdog: Job? = null
     private var controller: ChatController? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -78,6 +81,7 @@ class ChatService : Service() {
     override fun onDestroy() {
         Log.i(TAG, "onDestroy")
         observeJob?.cancel()
+        idleWatchdog?.cancel()
         scope.cancel()
         super.onDestroy()
     }
@@ -89,11 +93,31 @@ class ChatService : Service() {
             combine(link.status, link.online, link.activeConvId) { status, online, convId ->
                 Triple(status, online, convId)
             }.collect { (status, online, convId) ->
-                val text = statusText(status, online, convId)
-                notify(text)
+                notify(statusText(status, online, convId))
+                idleSince = if (convId == null && status is EngineStatus.Idle) {
+                    idleSince ?: System.currentTimeMillis()
+                } else {
+                    null
+                }
+            }
+        }
+        // 链路断开后不会再有状态变化事件，必须靠定时器复查才可能自停（R-404）。
+        idleWatchdog = scope.launch {
+            while (isActive) {
+                delay(IDLE_STOP_DELAY_MS / 2)
+                val since = idleSince ?: continue
+                if (System.currentTimeMillis() - since >= IDLE_STOP_DELAY_MS) {
+                    Log.i(TAG, "链路已断开超时，停止前台服务")
+                    stopSelf()
+                    return@launch
+                }
             }
         }
     }
+
+    /** 开始处于"无活动链路"的时刻；恢复连接后清空。延迟自停，避免切换对端时误停。 */
+    @Volatile
+    private var idleSince: Long? = null
 
     private fun statusText(
         status: EngineStatus? = controller?.status?.value ?: EngineStatus.Idle,
@@ -103,10 +127,17 @@ class ChatService : Service() {
 
     private fun startInForeground(text: String) {
         val notification = buildNotification(text)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        } catch (e: Exception) {
+            // Android 12+ 从非法时机重启会抛 ForegroundServiceStartNotAllowedException，
+            // 14+ 缺权限会抛 SecurityException。降级为"后台保活失效"，绝不让服务崩（R-408）。
+            Log.w(TAG, "进入前台失败，本次不保活: " + e.javaClass.simpleName + " " + e.message)
+            stopSelf()
         }
     }
 
@@ -148,6 +179,9 @@ class ChatService : Service() {
         const val TAG = "LANChat/Service"
         private const val CHANNEL_ID = "lanchat_link"
         private const val NOTIFICATION_ID = 0x4C43
+
+        /** 链路断开后多久自停前台服务：留足"切换对端"的窗口，避免断连瞬间被误停。 */
+        private const val IDLE_STOP_DELAY_MS = 15_000L
 
         /** 建立链路后调用；已在运行时重复调用无副作用。 */
         fun start(context: Context) {

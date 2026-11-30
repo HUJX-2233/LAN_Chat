@@ -260,6 +260,27 @@
 ### D-017 · `pendingOverflow` 在锁外赋值（评审 R-502，P1）
 - **修复**：`resumePending` 改为在 `mutex.withLock` 内写 `pendingOverflow`，与 `send`/`refill` 路径统一；字段注释写明"只在 mutex 内读写"。
 
+### D-018 · 前台服务只起不停，断开后常驻通知一直挂着（评审 R-404，P1）
+- **现象**：`ChatService.stop()` 定义了但全仓零调用；UI 上也没有任何"断开连接"入口。用户切换对端后旧服务仍在运行，只能去系统设置强停 App。
+- **与文档冲突**：M4 的表格写"服务恢复失败会 `stopSelf()`，不会留下僵尸服务"，但该分支只覆盖"启动时无可恢复链路"，不覆盖"运行中断开"。
+- **修复**：
+  1. 服务内加空闲看门狗：`activeConvId == null && status is Idle` 持续 15s 后 `stopSelf()`（延迟是为了不误伤"切换对端"的瞬时断连）；
+  2. 设置页加「断开当前连接」入口 → `vm.disconnect()` 同时 `controller.disconnect()` + `ChatService.stop()`。
+- **回归**：模拟器点断开后 `dumpsys activity services` 的 `ServiceRecord` 数立刻为 0，`onDestroy` 打印，通知栏 `pkg=com.lanchat` 计数为 0，会话保留。
+
+### D-019 · 通知权限状态只在 onCreate 检查一次（评审 R-402，P1）
+- **现象**：用户拒绝权限 → 横幅出现 → 去系统设置里打开 → 回到 App，横幅仍在，与实际状态相反。
+- **为什么必然发生**：Android 的通知权限被拒两次后不再弹系统对话框，"去设置开"是唯一补救路径。
+- **修复**：`onResume` 重算权限状态；横幅改为可点击，点击跳 `ACTION_APP_NOTIFICATION_SETTINGS`（ROM 不支持时退回应用详情页）。
+- **回归**：模拟器 `pm grant` 后返回 App，横幅消失；点横幅跳到 `AppNotificationSettingsActivity`。
+
+### D-020 · `startForeground` 异常会让服务崩（评审 R-408，P2）
+- **修复**：`startInForeground` 包 try/catch，失败时 `stopSelf()` + 警告日志，把"服务起不来"降级为"后台保活失效"，不让 `onStartCommand` 抛崩。
+
+### D-021 · `appendOutgoing` 撞号时静默返回旧消息（评审 R-406，P2）
+- **修复**：Room 与内存实现都改为 `check(rowId != -1L)`，重复 msgId 显式失败；补合同用例断言"失败的调用不改变库内容"。
+
+
 
 
 

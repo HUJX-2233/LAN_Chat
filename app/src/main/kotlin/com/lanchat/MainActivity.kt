@@ -1,9 +1,12 @@
 package com.lanchat
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,11 +29,14 @@ class MainActivity : ComponentActivity() {
     /** 通知权限被拒绝时只降级（服务照跑，只是通知栏看不见），不阻塞使用（D-05 / G-01）。 */
     private val notificationPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            notifyPermissionResult(granted)
+            notificationGranted = granted
         }
 
-    // 必须是 Compose 可观察状态，否则权限回调后提示条不会重组出来。
-    private var permissionDenied by mutableStateOf(false)
+    /**
+     * 通知权限当前是否可用。三态语义由"是否弹过窗"与"是否授予"共同表达，
+     * 每次 onResume 重算，用户去系统设置里打开后回来横幅会消失（R-402）。
+     */
+    private var notificationGranted by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,27 +50,49 @@ class MainActivity : ComponentActivity() {
                         .background(SurfaceWhite)
                         .systemBarsPadding(),
                 ) {
-                    LanChatRoot(notificationDenied = permissionDenied)
+                    LanChatRoot(
+                        notificationDenied = !notificationGranted,
+                        onOpenNotificationSettings = ::openNotificationSettings,
+                    )
                 }
             }
         }
         requestNotificationPermissionIfNeeded()
     }
 
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-        val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
-            PackageManager.PERMISSION_GRANTED
-        if (!granted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    override fun onResume() {
+        super.onResume()
+        // 用户可能刚从系统设置里改完权限回来：重算一次，否则横幅会一直停在错误状态。
+        notificationGranted = notificationPermissionGranted()
     }
 
-    private fun notifyPermissionResult(granted: Boolean) {
-        permissionDenied = !granted
-        if (!granted) {
-            android.util.Log.i(
-                "LANChat/Service",
-                "未授予通知权限：前台服务照常运行，但通知栏不可见（降级路径）",
-            )
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            notificationGranted = true
+            return
         }
+        notificationGranted = notificationPermissionGranted()
+        if (!notificationGranted) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+    }
+
+    private fun notificationPermissionGranted(): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 跳系统通知设置。Android 的通知权限被拒两次后不再弹系统对话框，
+     * 这里必须给用户一条能自己救回来的路（R-402）。
+     */
+    private fun openNotificationSettings() {
+        val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+        runCatching { startActivity(intent) }
+            .onFailure {
+                // 少数 ROM 没有这个页面，退回应用详情页。
+                startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)),
+                )
+            }
     }
 }

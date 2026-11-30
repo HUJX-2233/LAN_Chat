@@ -34,9 +34,13 @@ private const val ROUTE_CHAT = "chat"
  * 数据全部来自 LanChatViewModel（真实 Room + UDP 链路），W1 的假数据已移除。
  *
  * @param notificationDenied 通知权限被拒时为 true：只降级提示，不阻塞收发（D-05）。
+ * @param onOpenNotificationSettings 点降级横幅时跳系统通知设置（R-402）。
  */
 @Composable
-fun LanChatRoot(notificationDenied: Boolean = false) {
+fun LanChatRoot(
+    notificationDenied: Boolean = false,
+    onOpenNotificationSettings: () -> Unit = {},
+) {
     val context = LocalContext.current
     val vm: LanChatViewModel = viewModel()
     val prefs = remember { Prefs(context) }
@@ -72,6 +76,7 @@ fun LanChatRoot(notificationDenied: Boolean = false) {
                 conversations = conversations,
                 localAddress = localAddress,
                 notificationDenied = notificationDenied,
+                onNotificationSettings = onOpenNotificationSettings,
                 onOpen = { nav.navigate(chatRoute(it)) },
                 onNewConversation = {
                     connectError = null
@@ -151,7 +156,12 @@ fun LanChatRoot(notificationDenied: Boolean = false) {
     }
 
     if (showSettings) {
-        SettingsDialog(prefs = prefs, onDismiss = { showSettings = false })
+        SettingsDialog(
+            prefs = prefs,
+            connected = activeConvId != null,
+            onDisconnect = { vm.disconnect() },
+            onDismiss = { showSettings = false },
+        )
     }
 }
 

@@ -71,6 +71,8 @@ class MemoryChatStore : ChatStore {
     override suspend fun appendOutgoing(msgId: String, convId: String, body: String, ts: Long): ChatMessage =
         mutex.withLock {
             val conv = conversations[convId] ?: error("conversation not found: " + convId)
+            // 与 Room 实现一致：重复 msgId 视为调用方错误，不能静默返回旧消息（R-406）。
+            check(!messages.containsKey(msgId)) { "appendOutgoing 收到重复 msgId：" + msgId }
             val seq = conv.lastSeq + 1
             val message = ChatMessage(
                 msgId = msgId,

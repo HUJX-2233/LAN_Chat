@@ -167,6 +167,12 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
         controller.clearError()
     }
 
+    /** 主动断开当前链路并停止前台服务（R-404：此前只能去系统设置强停）。 */
+    fun disconnect() {
+        controller.disconnect()
+        ChatService.stop(getApplication())
+    }
+
     fun conversation(convId: String): Flow<Conversation?> =
         controller.conversations.map { list -> list.firstOrNull { it.id == convId } }
 
