@@ -186,15 +186,6 @@ class MemoryChatStore : ChatStore {
         }
     }
 
-    override suspend fun deleteConversation(convId: String) {
-        mutex.withLock {
-            conversations.remove(convId)
-            // 与 Room 的外键 CASCADE 行为一致：会话删除必然带走它的消息。
-            messages.values.removeIf { it.convId == convId }
-            bump()
-        }
-    }
-
     override suspend fun close() = mutex.withLock {
         messages.clear()
         conversations.clear()
