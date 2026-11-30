@@ -64,6 +64,7 @@ import com.lanchat.ui.theme.SurfaceWhite
 import com.lanchat.ui.theme.TextMuted
 import com.lanchat.ui.theme.TextPrimary
 import com.lanchat.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 
@@ -93,17 +94,31 @@ fun ChatScreen(
     // 用 rememberSaveable 记录"已做过首次定位"，旋转/切换会话后不重复把用户拽到底部。
     var didInitialScroll by rememberSaveable { mutableStateOf(false) }
 
+    // 用户点了发送：下一条消息到达时无条件滚到底部。
+    // 发送是明确的"我要看结果"动作，即使之前在上翻历史也必须跟到底（review 反馈）。
+    var jumpToBottomOnSend by remember { mutableStateOf(false) }
+
+    // 发送后标志若因消息被拒而没被消费，2 秒后清掉，避免影响后续行为。
+    LaunchedEffect(jumpToBottomOnSend) {
+        if (!jumpToBottomOnSend) return@LaunchedEffect
+        delay(2_000)
+        jumpToBottomOnSend = false
+    }
+
     // 只在"新增了最新的消息"时滚到底部；加载更早历史导致的条数增加不能把用户拽走。
     val latestMsgId = messages.lastOrNull()?.msgId
-    LaunchedEffect(latestMsgId) {
+    LaunchedEffect(latestMsgId, messages.size) {
         if (messages.isEmpty()) return@LaunchedEffect
         val info = listState.layoutInfo
+        // 用实际布局的条目数判断"是否在底部"，比 messages.size 准确（后者可能还没布局完）。
+        val total = info.totalItemsCount
         val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
-        val nearBottom = lastVisible >= messages.size - 2
-        // 首次进入定位到底部；之后只有用户本来就在底部附近时才跟随新消息（review 64a13ce R-020）。
-        if (!didInitialScroll || nearBottom) {
-            listState.animateScrollToItem(messages.size - 1)
+        // 三条规则见 BottomScrollPolicy：发送后必跟 → 首次进入必跟 → 本来在底部才跟。
+        if (BottomScrollPolicy.shouldFollow(jumpToBottomOnSend, didInitialScroll, lastVisible, total)) {
+            // 立即滚到底，不用 animate：发送后要"秒到"，动画会让用户看到自己消息滑上来。
+            listState.scrollToItem(messages.size - 1)
             didInitialScroll = true
+            jumpToBottomOnSend = false
         }
     }
 
@@ -157,6 +172,11 @@ fun ChatScreen(
             enabled = connected,
             onDraftChange = { draft = it },
             onSend = {
+                // 只有真正发出去了才设置标志：空消息 / 超长会被上层拒绝，
+                // 否则标志残留在那，下次收到别人消息时会莫名跳到顶部。
+                if (draft.isNotBlank()) {
+                    jumpToBottomOnSend = true
+                }
                 onSend(draft)
                 draft = ""
             },
