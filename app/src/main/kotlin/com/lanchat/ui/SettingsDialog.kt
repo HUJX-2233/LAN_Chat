@@ -27,13 +27,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lanchat.BuildConfig
 import com.lanchat.data.Prefs
+import com.lanchat.ui.components.WarnText
 import com.lanchat.ui.theme.TextMuted
+import com.lanchat.util.BatteryOptimization
 import com.lanchat.util.Endpoint
 
 /**
@@ -53,6 +56,12 @@ fun SettingsDialog(
     var dropPercent by remember { mutableIntStateOf(prefs.faultDropPercent) }
     var duplicatePercent by remember { mutableIntStateOf(prefs.faultDuplicatePercent) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    // 未加入电池优化白名单时提示用户手动放行：国产 ROM 的前台服务也会被杀。
+    val needsBatteryHint = remember {
+        !BatteryOptimization.isIgnoringBatteryOptimizations(context)
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -117,6 +126,23 @@ fun SettingsDialog(
                         "断开后常驻通知消失，消息保留在本地，可随时重新连接。",
                         fontSize = 10.sp,
                         color = TextMuted,
+                    )
+                }
+
+                // 电池优化提示：国产 ROM 有额外电池管控，前台服务也会被杀。
+                if (needsBatteryHint) {
+                    Spacer(Modifier.height(12.dp))
+                    Text("允许后台运行", fontSize = 11.sp, color = TextMuted)
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "关闭电池优化，否则退到后台或息屏后可能收不到消息。点此去设置。",
+                        fontSize = 10.sp,
+                        color = WarnText,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { BatteryOptimization.openSettings(context) }
+                            .padding(vertical = 6.dp),
                     )
                 }
 

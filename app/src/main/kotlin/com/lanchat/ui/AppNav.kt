@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
@@ -56,6 +57,12 @@ fun LanChatRoot(
     // 进程重启/冷启动：有上次对端地址就恢复链路，并续传未确认消息（development.md §6.5）。
     LaunchedEffect(Unit) {
         vm.restoreLastConnection()
+    }
+
+    // 每次回到前台确保前台服务在跑：后台保活可能被系统停掉，这是最可靠的补救时机（D-023）。
+    LifecycleResumeEffect(Unit) {
+        vm.ensureServiceRunning()
+        onPauseOrDispose { }
     }
 
     val boundPort by vm.boundPort.collectAsStateWithLifecycle()

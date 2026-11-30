@@ -170,6 +170,15 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
         controller.clearError()
     }
 
+    /**
+     * App 回到前台时确保前台服务在跑。
+     * 后台保活可能因系统限制、用户清理、或 Android 12+ 的后台启动限制而失效，
+     * 回到前台是唯一能可靠重启它的时机（D-023）。
+     */
+    fun ensureServiceRunning() {
+        if (controller.activeConvId.value != null) ChatService.start(getApplication())
+    }
+
     /** 主动断开当前链路并停止前台服务（R-404：此前只能去系统设置强停）。 */
     fun disconnect() {
         controller.disconnect()
