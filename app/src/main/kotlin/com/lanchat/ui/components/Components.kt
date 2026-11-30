@@ -124,13 +124,27 @@ fun StatusTail(status: MessageStatus, attempts: Int, onBubble: Boolean) {
         MessageStatus.RETRYING -> Row(verticalAlignment = Alignment.CenterVertically) {
             TinySpinner(if (onBubble) Color.White else StatusWarn)
             Spacer(Modifier.width(3.dp))
-            TailText(
-                if (attempts > 0) "待重发 · 已重试 " + attempts + " 次" else "待重发",
-                if (onBubble) Color.White else StatusWarn,
-            )
+            TailText(retryLabel(attempts), if (onBubble) Color.White else StatusWarn)
         }
     }
 }
+
+/**
+ * 待重发尾标文案。
+ *
+ * 前 3 次显示具体次数——用户需要确认"它还在动、且刚试过"；
+ * 超过 3 次收起为纯「待重发」：此时次数已无信息量，继续显示会把这一行撑长、
+ * 把「催一下」挤到屏幕边缘，还容易让人误读成"重试有上限"
+ * （设计上是无限重试直到 ACK，见 development.md §6.2）。
+ */
+internal fun retryLabel(attempts: Int): String = when {
+    attempts <= 0 -> "待重发"
+    attempts <= MAX_SHOWN_ATTEMPTS -> "待重发 · 已重试 " + attempts + " 次"
+    else -> "待重发"
+}
+
+/** 超过这个次数就不再显示具体重试次数。 */
+private const val MAX_SHOWN_ATTEMPTS = 3
 
 @Composable
 private fun TailText(text: String, color: Color) {
