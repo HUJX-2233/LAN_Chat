@@ -90,6 +90,7 @@ fun LanChatRoot(
                     nav.navigate(ROUTE_CONNECT)
                 },
                 onSettings = { showSettings = true },
+                onRename = { convId, newName -> vm.renameConversation(convId, newName) },
             )
         }
 
@@ -111,7 +112,8 @@ fun LanChatRoot(
 
             ChatScreen(
                 header = ChatHeaderUi(
-                    peerName = conversation?.peerName ?: prefs.peerName.ifBlank { "对端" },
+                    // displayName = 用户别名 > 对端自报名 > IP，与列表页同一口径。
+                    peerName = conversation?.displayName ?: "对端",
                     peerAddress = conversation?.let { it.peerIp + ":" + it.peerPort } ?: "未连接",
                     online = online && connected,
                 ),

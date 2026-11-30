@@ -30,9 +30,15 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         if (convDao.find(id) == null) {
             convDao.insert(ConversationEntity(id = id, peerName = peerName, peerIp = peerIp, peerPort = peerPort))
         } else {
+            // 只更新对端自报信息，**不动 alias**：用户改过的会话名不能被重连冲掉。
             convDao.updatePeer(id, peerName, peerIp, peerPort)
         }
         convDao.find(id)!!.toModel()
+    }
+
+    override suspend fun renameConversation(convId: String, alias: String?) {
+        // 空串等价于"清除别名"，避免库里出现 "" 这种既非别名也非空的值。
+        convDao.updateAlias(convId, alias?.trim()?.takeIf { it.isNotEmpty() })
     }
 
     override suspend fun conversation(convId: String): Conversation? = convDao.find(convId)?.toModel()
@@ -189,6 +195,7 @@ internal fun ConversationEntity.toModel(): Conversation = Conversation(
     lastSeq = lastSeq,
     lastMsgAt = lastMsgAt,
     lastLocalOrder = lastLocalOrder,
+    alias = alias,
 )
 
 internal fun MessageEntity.toModel(): ChatMessage = ChatMessage(

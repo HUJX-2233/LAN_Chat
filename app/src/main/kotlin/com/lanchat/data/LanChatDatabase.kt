@@ -15,7 +15,7 @@ import com.lanchat.data.entity.PeerEntity
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class, PeerEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = true,
 )
 abstract class LanChatDatabase : RoomDatabase() {
@@ -68,9 +68,20 @@ abstract class LanChatDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v3 → v4：会话表增加用户别名 [ConversationEntity.alias]。
+         * 与 peerName 分开存：对端每次 HELLO 都会刷新 peerName，
+         * 若共用一个字段，用户改的名字会在下次重连时被冲掉。历史数据 alias 为 NULL（未设置）。
+         */
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN alias TEXT")
+            }
+        }
+
         fun build(context: Context): LanChatDatabase =
             Room.databaseBuilder(context.applicationContext, LanChatDatabase::class.java, "lanchat.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                 .build()
     }
 }

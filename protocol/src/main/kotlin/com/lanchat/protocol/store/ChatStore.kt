@@ -17,6 +17,12 @@ interface ChatStore {
     /** 创建或更新会话元数据，返回最新会话。 */
     suspend fun openConversation(id: String, peerName: String, peerIp: String, peerPort: Int): Conversation
 
+    /**
+     * 设置会话显示名（用户别名）。传 null 或空串表示清除别名、恢复显示对端名字。
+     * 实现须保证：**只改 alias，绝不动 peerName**——否则对端下次 HELLO 会把用户设置冲掉。
+     */
+    suspend fun renameConversation(convId: String, alias: String?)
+
     suspend fun conversation(convId: String): Conversation?
 
     /** 会话列表按 lastMsgAt 降序。 */

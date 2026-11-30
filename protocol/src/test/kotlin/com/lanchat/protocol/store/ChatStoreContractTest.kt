@@ -256,6 +256,51 @@ class ChatStoreContractTest {
         assertEquals("不得重复", 30, orders.toSet().size)
     }
 
+    // ------------------------------------------------------------ 会话改名（D-028）
+
+    @Test(timeout = 10_000)
+    fun 改名后显示名用别名() = runBlocking {
+        val store = store()
+        store.renameConversation(CONV, "老王的手机")
+        assertEquals("老王的手机", store.conversation(CONV)?.displayName)
+    }
+
+    @Test(timeout = 10_000)
+    fun 改名不会被对端HELLO覆盖() = runBlocking {
+        val store = store()
+        store.renameConversation(CONV, "老王的手机")
+        // 对端重连后重新发 HELLO，peerName 被刷新——这是必然发生的。
+        store.openConversation(CONV, "新对端名", "127.0.0.1", 50001)
+
+        val conv = store.conversation(CONV)!!
+        assertEquals("用户别名必须优先", "老王的手机", conv.displayName)
+        assertEquals("对端自报名照常更新，只是不覆盖别名", "新对端名", conv.peerName)
+    }
+
+    @Test(timeout = 10_000)
+    fun 清除别名后恢复显示对端名字() = runBlocking {
+        val store = store()
+        store.openConversation(CONV, "对端设备", "127.0.0.1", 50001)
+        store.renameConversation(CONV, "临时改名")
+        assertEquals("临时改名", store.conversation(CONV)?.displayName)
+
+        store.renameConversation(CONV, null)
+        assertEquals("对端设备", store.conversation(CONV)?.displayName)
+
+        // 空串与空白等价于清除，避免库里出现 " " 这种既非别名也非空的值。
+        store.renameConversation(CONV, "再改一次")
+        store.renameConversation(CONV, "   ")
+        assertEquals("对端设备", store.conversation(CONV)?.displayName)
+    }
+
+    @Test(timeout = 10_000)
+    fun 对端名与IP相同时显示IP而不是重复() = runBlocking {
+        val store = store()
+        // openConversation 里 peerName 可能就是 IP（对端没发名字时的兜底）。
+        store.openConversation(CONV, "192.168.1.45", "192.168.1.45", 50001)
+        assertEquals("192.168.1.45", store.conversation(CONV)?.displayName)
+    }
+
     companion object {
         private const val CONV = "conv-contract"
     }

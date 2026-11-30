@@ -165,6 +165,16 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
         controller.resendNow(msgId)
     }
 
+    /**
+     * 重命名会话。传空字符串表示清除别名、恢复显示对端名字。
+     * 名字存的是用户别名，不会被对端后续的 HELLO 覆盖。
+     */
+    fun renameConversation(convId: String, name: String) {
+        viewModelScope.launch {
+            runCatching { controller.renameConversation(convId, name) }
+        }
+    }
+
     fun clearError() {
         controller.clearError()
     }
@@ -195,7 +205,7 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
 
     private fun ConversationRow.toUi(): ConversationUi = ConversationUi(
         id = conversation.id,
-        name = conversation.peerName,
+        name = conversation.displayName,
         preview = last?.body ?: "还没有消息，发一条试试",
         timeLabel = last?.let { TimeFormat.listLabel(it.tsSent) } ?: "",
         online = online,

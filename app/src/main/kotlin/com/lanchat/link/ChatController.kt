@@ -132,9 +132,12 @@ class ChatController(
                 val injector = if (BuildConfig.FAULT_INJECTION) prefs.faultInjector() else null
                 udp = UdpTransport.open(prefs.localPort, faultInjector = injector)
                 val convId = Prefs.conversationId(host, port)
+                // 已有会话就保留它已有的名字：否则每次重连都会把对端自报名冲成空/IP，
+                // 用户设置的 alias 虽不受影响，但列表会短暂闪回 IP。
+                val existingName = store.conversation(convId)?.peerName ?: ""
                 store.openConversation(
                     id = convId,
-                    peerName = prefs.peerName.ifBlank { host },
+                    peerName = existingName.ifBlank { prefs.peerName.ifBlank { host } },
                     peerIp = host,
                     peerPort = port,
                 )
@@ -151,6 +154,7 @@ class ChatController(
                     scope = scope,
                 )
                 peerLink.onPeerName = { name ->
+                    // 只刷新对端自报名。用户设置的 alias 由 store 层保护，不会被这里覆盖。
                     scope.launch { store.openConversation(convId, name, host, port) }
                 }
                 // 五类链路事件打到 Logcat，演示时可用 adb logcat -s LANChat/Link 讲时序。
@@ -226,6 +230,11 @@ class ChatController(
 
     fun resendNow(msgId: String) {
         link?.resendNow(msgId)
+    }
+
+    /** 重命名会话（设置用户别名）。传空表示清除别名、恢复显示对端名字。 */
+    suspend fun renameConversation(convId: String, alias: String?) {
+        store.renameConversation(convId, alias)
     }
 
     fun clearError() {

@@ -20,6 +20,14 @@ interface ConversationDao {
     @Query("UPDATE conversations SET peerName = :peerName, peerIp = :peerIp, peerPort = :peerPort WHERE id = :id")
     suspend fun updatePeer(id: String, peerName: String, peerIp: String, peerPort: Int)
 
+    /** 只更新对端自报的名字；用户设置的 [alias] 不受影响。 */
+    @Query("UPDATE conversations SET peerName = :peerName WHERE id = :id")
+    suspend fun updatePeerName(id: String, peerName: String)
+
+    /** 设置/清除用户别名（传 null 或空串表示恢复显示对端名字）。 */
+    @Query("UPDATE conversations SET alias = :alias WHERE id = :id")
+    suspend fun updateAlias(id: String, alias: String?)
+
     @Query("UPDATE conversations SET lastSeq = :seq WHERE id = :id")
     suspend fun updateLastSeq(id: String, seq: Long)
 

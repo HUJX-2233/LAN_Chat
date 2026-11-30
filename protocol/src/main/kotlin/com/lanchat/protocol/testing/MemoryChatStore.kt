@@ -38,6 +38,15 @@ class MemoryChatStore : ChatStore {
 
     override suspend fun conversation(convId: String): Conversation? = mutex.withLock { conversations[convId] }
 
+    override suspend fun renameConversation(convId: String, alias: String?) {
+        mutex.withLock {
+            val current = conversations[convId] ?: return@withLock
+            // 与 Room 实现一致：空串等价于清除别名；只改 alias，不动 peerName。
+            conversations[convId] = current.copy(alias = alias?.trim()?.takeIf { it.isNotEmpty() })
+            bump()
+        }
+    }
+
     override fun observeConversations(): Flow<List<Conversation>> = mappers { list ->
         list.sortedWith(compareByDescending<Conversation> { it.lastMsgAt }.thenBy { it.id })
     }

@@ -9,6 +9,7 @@ import androidx.room.PrimaryKey
 @Entity(tableName = "conversations")
 data class ConversationEntity(
     @PrimaryKey val id: String,
+    /** 对端自报的名字（HELLO 携带），会被对端更新覆盖。 */
     val peerName: String,
     val peerIp: String,
     val peerPort: Int,
@@ -16,6 +17,12 @@ data class ConversationEntity(
     val lastMsgAt: Long = 0L,
     /** 本机已分配的最大消息显示序号，落库时自增取号（跨设备排序的唯一依据）。 */
     val lastLocalOrder: Long = 0L,
+    /**
+     * 用户手动设置的会话名（别名）。非空时**优先于** [peerName] 显示。
+     * 与 peerName 分开存的原因：对端每次 HELLO 都会刷新 peerName，
+     * 若共用一个字段，用户改的名字会在下一次重连时被冲掉。
+     */
+    val alias: String? = null,
 )
 
 /**

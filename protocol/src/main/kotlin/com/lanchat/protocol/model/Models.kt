@@ -51,6 +51,7 @@ data class ChatMessage(
 /** 一个对端一条会话。 */
 data class Conversation(
     val id: String,
+    /** 对端自报的名字（HELLO 携带），会被对端更新覆盖。 */
     val peerName: String,
     val peerIp: String,
     val peerPort: Int,
@@ -58,7 +59,20 @@ data class Conversation(
     val lastMsgAt: Long = 0L,
     /** 本机已分配的最大 [ChatMessage.localOrder]，落库时自增取号。 */
     val lastLocalOrder: Long = 0L,
-)
+    /** 用户手动设置的会话名，非空时优先显示。与 [peerName] 分开存，避免被对端刷新覆盖。 */
+    val alias: String? = null,
+) {
+    /**
+     * 实际显示的名字：用户别名 > 对端自报名字 > 地址。
+     *
+     * UI 一律用这个属性，不要直接用 [peerName]——否则改了名之后
+     * 界面上会同时出现两个名字（列表用别名、聊天页用 peerName）。
+     */
+    val displayName: String
+        get() = alias?.takeIf { it.isNotBlank() }
+            ?: peerName.takeIf { it.isNotBlank() && it != peerIp }
+            ?: peerIp
+}
 
 /**
  * 会话内消息的统一排序规则。存储层必须按此顺序返回，UI 不再排序（review.md §3.5）。

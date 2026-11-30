@@ -1,7 +1,9 @@
 package com.lanchat.ui
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,14 +17,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -55,7 +65,9 @@ import com.lanchat.ui.theme.TextSecondary
  *
  * @param notificationDenied 通知权限被拒：提示"后台保活仍生效，但通知栏看不到"，不阻塞使用（D-05）。
  * @param onNotificationSettings 点降级提示跳系统通知设置（R-402）。
+ * @param onRename 长按会话行改名。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ConversationListScreen(
     conversations: List<ConversationUi>,
@@ -65,9 +77,12 @@ fun ConversationListScreen(
     onOpen: (String) -> Unit,
     onNewConversation: () -> Unit,
     onSettings: () -> Unit,
+    onRename: (String, String) -> Unit = { _, _ -> },
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    // 正在改名的会话；null 表示没有打开改名对话框。
+    var renaming by remember { mutableStateOf<ConversationUi?>(null) }
     Box(Modifier.fillMaxSize().background(ScreenBg)) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -108,7 +123,11 @@ fun ConversationListScreen(
             } else {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth().background(SurfaceWhite)) {
                     items(conversations, key = { it.id }) { conversation ->
-                        ConversationRow(conversation) { onOpen(conversation.id) }
+                        ConversationRow(
+                            conversation = conversation,
+                            onClick = { onOpen(conversation.id) },
+                            onLongClick = { renaming = conversation },
+                        )
                     }
                 }
             }
@@ -126,6 +145,15 @@ fun ConversationListScreen(
         ) {
             Icon(Icons.Filled.Add, contentDescription = "新建会话", tint = Color.White, modifier = Modifier.size(22.dp))
         }
+    }
+
+    // 长按会话行打开改名对话框。
+    renaming?.let { target ->
+        RenameDialog(
+            current = target,
+            onConfirm = { newName -> onRename(target.id, newName) },
+            onDismiss = { renaming = null },
+        )
     }
 }
 
@@ -186,13 +214,19 @@ private fun NotificationDeniedHint(onClick: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ConversationRow(conversation: ConversationUi, onClick: () -> Unit) {
+private fun ConversationRow(
+    conversation: ConversationUi,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
     Column {
         Row(
             Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick)
+                // 长按改名：复用列表行本身，不额外加按钮，保持界面干净。
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
                 .padding(horizontal = 13.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(11.dp),
@@ -220,4 +254,47 @@ private fun ConversationRow(conversation: ConversationUi, onClick: () -> Unit) {
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(HairLine))
     }
+}
+
+/**
+ * 会话改名对话框。
+ *
+ * 语义按用户直觉：输入框留空并确定 = 清除自定义名、恢复显示对端名字（而不是"改名为空"）。
+ */
+@Composable
+private fun RenameDialog(
+    current: ConversationUi,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var text by remember { mutableStateOf(current.name) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改会话名称", fontSize = 16.sp) },
+        text = {
+            Column {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it.take(32) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "留空并确定可恢复显示对方的设备名。",
+                    fontSize = 10.sp,
+                    color = Color(0xFF8A93A3),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = {
+                onConfirm(text.trim())
+                onDismiss()
+            }) { Text("确定") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
