@@ -27,7 +27,23 @@ class UdpTransport private constructor(
     private val socket: DatagramSocket,
     private val faultInjector: FaultInjector?,
     parentScope: CoroutineScope,
+    /**
+     * 发送/收包异常的诊断出口。UDP 语义要求不把异常抛给上层（由重传补偿），
+     * 但**必须能被观测到**——否则真机上一旦发包失败，界面只会显示"一直待重发"，
+     * 没有任何线索（D-022 的教训）。
+     */
+    private val onError: ((String) -> Unit)? = null,
 ) : Transport {
+
+    /** 发送统计，供诊断面板展示"到底发出去了没"。 */
+    private val sentPackets = java.util.concurrent.atomic.AtomicLong()
+    private val sendFailures = java.util.concurrent.atomic.AtomicLong()
+    private val receivedPackets = java.util.concurrent.atomic.AtomicLong()
+
+    fun stats(): String = "已发送=" + sentPackets.get() +
+        " 发送失败=" + sendFailures.get() +
+        " 已接收=" + receivedPackets.get()
+
 
     private val job = SupervisorJob(parentScope.coroutineContext[Job])
     private val scope = CoroutineScope(parentScope.coroutineContext + job)
@@ -55,13 +71,17 @@ class UdpTransport private constructor(
         try {
             val address = addressCache.getOrPut(host) { java.net.InetAddress.getByName(host) }
             socket.send(DatagramPacket(bytes, bytes.size, address, port))
+            sentPackets.incrementAndGet()
             if (injector?.shouldDuplicate() == true) {
                 socket.send(DatagramPacket(bytes, bytes.size, address, port))
+                sentPackets.incrementAndGet()
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
-            // UDP 尽力而为：发送失败不抛给协议层，由重传补偿
+        } catch (e: Exception) {
+            // UDP 尽力而为：仍不抛给协议层，但必须记账并上报，否则真机上无从排查。
+            sendFailures.incrementAndGet()
+            onError?.invoke("send 失败 " + host + ":" + port + " " + e.javaClass.simpleName + ": " + e.message)
         }
     }
 
@@ -81,6 +101,7 @@ class UdpTransport private constructor(
                 val packet = DatagramPacket(buffer, buffer.size)
                 socket.receive(packet)
                 val copy = packet.data.copyOfRange(packet.offset, packet.offset + packet.length)
+                receivedPackets.incrementAndGet()
                 _incoming.tryEmit(
                     Datagram(
                         bytes = copy,
@@ -94,8 +115,9 @@ class UdpTransport private constructor(
                 if (socket.isClosed) return
                 // 非关闭原因的错误（如瞬时资源不足）退避一下，避免 receive 立刻失败导致忙等。
                 delay(50)
-            } catch (_: Exception) {
-                // 单个坏包不终止收包循环
+            } catch (e: Exception) {
+                // 单个坏包不终止收包循环，但要上报，否则真机上"收不到"无从排查。
+                onError?.invoke("receive 失败 " + e.javaClass.simpleName + ": " + e.message)
             }
         }
     }
@@ -111,6 +133,7 @@ class UdpTransport private constructor(
             faultInjector: FaultInjector? = null,
             scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
             reuseAddress: Boolean = false,
+            onError: ((String) -> Unit)? = null,
         ): UdpTransport {
             val socket = DatagramSocket(null)
             // 默认不开 SO_REUSEADDR：UDP 下它允许两个 socket 绑同一端口并静默抢包，
@@ -118,7 +141,7 @@ class UdpTransport private constructor(
             socket.reuseAddress = reuseAddress
             socket.bind(InetSocketAddress(port))
             socket.receiveBufferSize = 64 * 1024
-            return UdpTransport(socket, faultInjector, scope)
+            return UdpTransport(socket, faultInjector, scope, onError)
         }
     }
 }

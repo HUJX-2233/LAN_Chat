@@ -314,16 +314,38 @@ class PeerLinkBoundaryTest {
     }
 
     @Test
-    fun r210_开启来源校验时端口不符的包被丢弃() = runTest {
+    fun r210_来源校验关闭回源时端口不符的包被丢弃() = runTest {
         val transport = RecordingTransport(testScheduler)
-        val (link, store) = harness(this, PeerLinkConfig(verifySource = true), transport)
+        // replyToSource 关闭时退回严格模式：端口必须完全一致。
+        val (link, store) = harness(
+            this,
+            PeerLinkConfig(verifySource = true, replyToSource = false),
+            transport,
+        )
 
         val wrongPort = Frame.data("device-b", "wrong-port", 1L, "端口不符", 0L)
         transport.injectFrom(wrongPort, host = "127.0.0.1", port = 59999)
         advanceTimeBy(100)
         runCurrent()
 
-        assertEquals(0, store.messages(CONV).size)
+        assertEquals("严格模式下端口不符应丢弃", 0, store.messages(CONV).size)
+        link.close()
+    }
+
+    @Test
+    fun r210_开启回源后同主机的临时端口仍被接受() = runTest {
+        val transport = RecordingTransport(testScheduler)
+        // 默认配置（replyToSource=true）：对端从临时端口发包也要认，否则真机上"能收不能发"。
+        val (link, store) = harness(this, PeerLinkConfig(verifySource = true), transport)
+
+        val fromEphemeral = Frame.data("device-b", "ephemeral-1", 1L, "临时端口", 0L)
+        transport.injectFrom(fromEphemeral, host = "127.0.0.1", port = 59999)
+        advanceTimeBy(100)
+        runCurrent()
+
+        assertEquals("同主机的临时端口应被接受", 1, store.messages(CONV).size)
+        val ack = transport.sent.firstOrNull { it.first.type == FrameType.ACK }
+        assertNotNull("应回 ACK", ack)
         link.close()
     }
 

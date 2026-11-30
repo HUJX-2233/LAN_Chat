@@ -42,6 +42,9 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
     val boundPort: StateFlow<Int> = controller.boundPort
     val activeConvId: StateFlow<String?> = controller.activeConvId
 
+    /** 链路诊断文本，设置页展示；连不上时这是唯一能看到"卡在哪一步"的地方。 */
+    val diagnostics: StateFlow<String?> = controller.diagnostics
+
     /** 会话列表：预览取最后一条消息（DAO 只取一行，不加载全部历史）。 */
     val conversations: StateFlow<List<ConversationUi>> =
         combine(controller.conversations, controller.online, controller.activeConvId) { list, online, active ->

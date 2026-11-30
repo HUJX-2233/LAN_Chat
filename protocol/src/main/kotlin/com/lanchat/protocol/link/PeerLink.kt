@@ -27,6 +27,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 单对端会话状态机：序号分配、发送、ACK、重传退避、去重、心跳与在线判定。
@@ -95,6 +96,64 @@ class PeerLink(
         logger?.invoke("[PeerLink][" + convId + "] " + event + (if (detail.isEmpty()) "" else " " + detail))
     }
 
+    /**
+     * 链路诊断快照。真机排障靠它：只看界面无法区分"对方没收到你的包"和
+     * "对方收到了但 ACK 没回来"这两种完全不同的故障（D-022）。
+     */
+    data class Diagnostics(
+        val peerAddress: String,
+        val verifySource: Boolean,
+        val framesReceived: Long,
+        val framesSent: Long,
+        val foreignDropped: Long,
+        val decodeFailures: Long,
+        val ackReceived: Long,
+        val dataReceived: Long,
+        val lastReceivedFrom: String,
+        val lastEvent: String,
+        val pendingCount: Int,
+    )
+
+    private val framesReceived = AtomicLong()
+    private val framesSent = AtomicLong()
+    private val foreignDropped = AtomicLong()
+    private val decodeFailures = AtomicLong()
+    private val ackReceived = AtomicLong()
+    private val dataReceived = AtomicLong()
+
+    @Volatile
+    private var lastReceivedFrom: String = "-"
+
+    @Volatile
+    private var lastEvent: String = "启动"
+
+    private val _diagnostics = MutableStateFlow(
+        Diagnostics(
+            peerAddress = peerHost + ":" + peerPort,
+            verifySource = config.verifySource,
+            framesReceived = 0, framesSent = 0, foreignDropped = 0, decodeFailures = 0,
+            ackReceived = 0, dataReceived = 0, lastReceivedFrom = "-", lastEvent = "启动", pendingCount = 0,
+        ),
+    )
+    val diagnostics: StateFlow<Diagnostics> = _diagnostics.asStateFlow()
+
+    private fun publishDiagnostics(event: String? = null) {
+        if (event != null) lastEvent = event
+        _diagnostics.value = Diagnostics(
+            peerAddress = peerHost + ":" + peerPort,
+            verifySource = config.verifySource,
+            framesReceived = framesReceived.get(),
+            framesSent = framesSent.get(),
+            foreignDropped = foreignDropped.get(),
+            decodeFailures = decodeFailures.get(),
+            ackReceived = ackReceived.get(),
+            dataReceived = dataReceived.get(),
+            lastReceivedFrom = lastReceivedFrom,
+            lastEvent = lastEvent,
+            pendingCount = pending.size,
+        )
+    }
+
     /** 链路是否在运行：close 之后为 false，便于调用方与测试判断生命周期。 */
     val isStarted: Boolean get() = started.get() && !closed.get()
 
@@ -102,6 +161,8 @@ class PeerLink(
     fun start() {
         if (closed.get()) return
         if (!started.compareAndSet(false, true)) return
+        // 先发布一次初始快照，否则设置页在"连上了但还没收发"时显示空诊断。
+        publishDiagnostics("已启动")
         linkScope.launch { receiveLoop() }
         linkScope.launch { schedulerLoop() }
         linkScope.launch { heartbeatLoop() }
@@ -187,17 +248,27 @@ class PeerLink(
             try {
                 transport.incoming.collect { datagram ->
                     try {
+                        lastReceivedFrom = datagram.host + ":" + datagram.port
                         // 只接受来自已配置对端的包（R-210）：固定端口下否则内网任意主机都能注入消息。
                         if (!isFromPeer(datagram)) {
+                            foreignDropped.incrementAndGet()
                             log("drop-foreign", "from=" + datagram.host + ":" + datagram.port + " expected=" + peerHost + ":" + peerPort)
+                            publishDiagnostics("丢弃外来包 " + datagram.host + ":" + datagram.port)
                             return@collect
                         }
-                        val frame = FrameCodec.decode(datagram.bytes) ?: return@collect
-                        handleFrame(frame)
+                        val frame = FrameCodec.decode(datagram.bytes)
+                        if (frame == null) {
+                            decodeFailures.incrementAndGet()
+                            publishDiagnostics("解码失败 " + datagram.bytes.size + "B")
+                            return@collect
+                        }
+                        framesReceived.incrementAndGet()
+                        handleFrame(frame, datagram)
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
                         // 收包循环内的异常不得终止整个链路
+                        log("recv-error", e.javaClass.simpleName + ": " + e.message)
                     }
                 }
             } catch (e: CancellationException) {
@@ -213,22 +284,40 @@ class PeerLink(
      * 同一主机的不同写法（如 127.0.0.1 vs localhost）解析后比对。
      * 由 [PeerLinkConfig.verifySource] 控制，生产必须开启。
      */
+    /**
+     * 是否把响应（ACK/PONG/HELLO）发回数据报的**实际来源**而不是手输地址。
+     *
+     * 真机上这是必需的行为：对端如果换了端口、或存在 NAT/多网卡导致源地址与配置不同，
+     * 把 ACK 发到手输地址会永远到不了，表现为"能收消息但我的消息永不确认"。
+     * 默认开启；配置 [PeerLinkConfig.replyToSource] 可关闭。
+     */
     private fun isFromPeer(datagram: Datagram): Boolean {
         if (!config.verifySource) return true
-        if (datagram.port != peerPort) return false
-        if (datagram.host == peerHost) return true
+        // 配置的地址永远接受。
+        if (datagram.port == peerPort && sameHost(datagram.host, peerHost)) return true
+        // 开启了"回源"时，放宽到"同一主机、任意端口"：对端从临时端口发包也认。
+        if (config.replyToSource && sameHost(datagram.host, peerHost)) return true
+        return false
+    }
+
+    private fun sameHost(a: String, b: String): Boolean {
+        if (a == b) return true
         return runCatching {
-            java.net.InetAddress.getByName(datagram.host) == java.net.InetAddress.getByName(peerHost)
+            java.net.InetAddress.getByName(a) == java.net.InetAddress.getByName(b)
         }.getOrDefault(false)
     }
 
-    private suspend fun handleFrame(frame: Frame) {
+    private suspend fun handleFrame(frame: Frame, datagram: Datagram? = null) {
         if (frame.from == deviceId) return // 忽略本机回环
         lastReceivedAt = clock.elapsed()
         if (_online.value.not()) {
             _online.value = true
             log("heartbeat", "online")
         }
+
+        // 响应目标：优先回到数据报实际来源，避免"发给配置地址却到不了对端"。
+        val replyHost = if (config.replyToSource) datagram?.host ?: peerHost else peerHost
+        val replyPort = if (config.replyToSource) datagram?.port ?: peerPort else peerPort
 
         when (frame.type) {
             FrameType.HELLO -> {
@@ -238,11 +327,11 @@ class PeerLink(
                 val now = clock.elapsed()
                 if (now - lastHelloReplyAt >= config.helloReplyCooldownMs) {
                     lastHelloReplyAt = now
-                    sendHello()
+                    sendFrame(Frame.hello(deviceId, clock.now(), deviceName), replyHost, replyPort)
                 }
             }
 
-            FrameType.PING -> sendFrame(Frame.pong(deviceId, clock.now()))
+            FrameType.PING -> sendFrame(Frame.pong(deviceId, clock.now()), replyHost, replyPort)
 
             FrameType.PONG -> Unit
 
@@ -250,6 +339,7 @@ class PeerLink(
                 val msgId = frame.msgId
                 val body = frame.body
                 if (msgId != null && body != null) {
+                    dataReceived.incrementAndGet()
                     // 先去重落库（事务提交），再回 ACK：ACK 的语义是"我已持久化"。
                     // 去重只按 msgId，false 恒等于"重复"，所以此时回 ACK 仍然成立。
                     store.saveIncomingIfAbsent(
@@ -261,8 +351,9 @@ class PeerLink(
                         tsReceived = clock.now(),
                     )
                     log("recv", "msgId=" + msgId + " seq=" + frame.seq)
-                    sendFrame(Frame.ack(deviceId, msgId, clock.now()))
-                    log("ack-sent", "msgId=" + msgId)
+                    sendFrame(Frame.ack(deviceId, msgId, clock.now()), replyHost, replyPort)
+                    log("ack-sent", "msgId=" + msgId + " -> " + replyHost + ":" + replyPort)
+                    publishDiagnostics("回 ACK 给 " + replyHost + ":" + replyPort)
                 }
             }
 
@@ -278,7 +369,9 @@ class PeerLink(
 
     private suspend fun onAck(msgId: String) {
         val entry = mutex.withLock { pending.remove(msgId) } ?: return
+        ackReceived.incrementAndGet()
         log("ack", "msgId=" + msgId + " attempts=" + entry.attempts)
+        publishDiagnostics("收到 ACK attempts=" + entry.attempts)
         store.updateStatus(msgId, MessageStatus.ACKED, entry.attempts)
         signal.trySend(Unit)
     }
@@ -392,10 +485,13 @@ class PeerLink(
         }
         try {
             transport.send(bytes, peerHost, peerPort)
+            framesSent.incrementAndGet()
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // UDP 语义：发送失败不抛给上层，按未确认处理
+            log("send-fail", "DATA " + e.javaClass.simpleName)
+            publishDiagnostics("发送 DATA 失败 " + e.javaClass.simpleName)
         }
         val nextAt = clock.elapsed() + config.retryDelayMs(attempts)
         // ACK 可能已经把消息移出 pending：此时不能再回写 SENT/RETRYING。
@@ -409,6 +505,10 @@ class PeerLink(
         log(
             if (attempts <= 1) "send" else "retry",
             "msgId=" + entry.msgId + " attempt=" + attempts + " seq=" + entry.seq,
+        )
+        publishDiagnostics(
+            (if (attempts <= 1) "发送 DATA" else "重发 DATA") + " attempt=" + attempts +
+                " pending=" + mutex.withLock { pending.size },
         )
         store.updateStatus(
             msgId = entry.msgId,
@@ -455,17 +555,29 @@ class PeerLink(
     }
 
     private suspend fun sendHello() {
-        sendFrame(Frame.hello(deviceId, clock.now(), deviceName))
+        sendFrame(Frame.hello(deviceId, clock.now(), deviceName), peerHost, peerPort)
     }
 
-    private suspend fun sendFrame(frame: Frame) {
-        val bytes = FrameCodec.encode(frame) ?: return
+    private suspend fun sendFrame(
+        frame: Frame,
+        host: String = peerHost,
+        port: Int = peerPort,
+    ) {
+        val bytes = FrameCodec.encode(frame)
+        if (bytes == null) {
+            log("encode-fail", frame.type.name)
+            return
+        }
         try {
-            transport.send(bytes, peerHost, peerPort)
+            transport.send(bytes, host, port)
+            framesSent.incrementAndGet()
+            publishDiagnostics("发送 " + frame.type.name + " -> " + host + ":" + port)
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (e: Exception) {
             // 心跳丢失由下一周期补偿
+            log("send-fail", frame.type.name + " " + e.javaClass.simpleName)
+            publishDiagnostics("发送失败 " + frame.type.name + " " + e.javaClass.simpleName)
         }
     }
 }

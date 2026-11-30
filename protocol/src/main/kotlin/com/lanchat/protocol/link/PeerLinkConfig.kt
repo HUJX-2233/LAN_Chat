@@ -28,6 +28,14 @@ data class PeerLinkConfig(
      * 测试替身与"对端换 IP 后仍要收包"的特殊场景可显式关闭。
      */
     val verifySource: Boolean = true,
+    /**
+     * 是否把 ACK / PONG / HELLO 的响应发回**数据报实际来源地址**，而不是用户手输的地址。
+     *
+     * 真机联调必须开启：若对端因 NAT、多网卡、或端口被占用后退到临时端口，
+     * 数据报的真实源端口与配置值不同，回 ACK 到手输地址会永远到不了对端，
+     * 表现就是"能收到对方消息，但自己的消息永远停在待重发"（D-022）。
+     */
+    val replyToSource: Boolean = true,
 ) {
     /**
      * [attempts] 为第几次发送（从 1 开始），返回下一次重发前的等待毫秒。

@@ -156,9 +156,11 @@ fun LanChatRoot(
     }
 
     if (showSettings) {
+        val diagnostics by vm.diagnostics.collectAsStateWithLifecycle()
         SettingsDialog(
             prefs = prefs,
             connected = activeConvId != null,
+            diagnostics = diagnostics,
             onDisconnect = { vm.disconnect() },
             onDismiss = { showSettings = false },
         )

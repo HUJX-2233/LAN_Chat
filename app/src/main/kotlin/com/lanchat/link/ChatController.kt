@@ -58,11 +58,16 @@ class ChatController(
     private val _activeConvId = MutableStateFlow<String?>(null)
     val activeConvId: StateFlow<String?> = _activeConvId.asStateFlow()
 
+    /** 链路诊断快照，供设置页排障（真机"能收不能发"时靠它区分故障方向）。 */
+    private val _diagnostics = MutableStateFlow<String?>(null)
+    val diagnostics: StateFlow<String?> = _diagnostics.asStateFlow()
+
     val conversations: Flow<List<Conversation>> = store.observeConversations()
 
     private var link: PeerLink? = null
     private var transport: UdpTransport? = null
     private var onlineJob: Job? = null
+    private var diagJob: Job? = null
 
     /** 连接与断开串行化：UI 连点、聊天页自动重连、服务恢复可能同时触发。 */
     private val connectMutex = Mutex()
@@ -161,6 +166,29 @@ class ChatController(
                 onlineJob = scope.launch {
                     peerLink.online.collect { _online.value = it }
                 }
+                diagJob?.cancel()
+                diagJob = scope.launch {
+                    peerLink.diagnostics.collect { d ->
+                        val text = buildString {
+                            appendLine("本机端口：" + udp.localPort)
+                            appendLine("对端配置：" + d.peerAddress)
+                            appendLine("来源校验：" + if (d.verifySource) "开启" else "关闭")
+                            appendLine("发送帧数：" + d.framesSent)
+                            appendLine("接收帧数：" + d.framesReceived)
+                            appendLine("外来包丢弃：" + d.foreignDropped)
+                            appendLine("解码失败：" + d.decodeFailures)
+                            appendLine("收到 ACK：" + d.ackReceived)
+                            appendLine("收到 DATA：" + d.dataReceived)
+                            appendLine("最后来源：" + d.lastReceivedFrom)
+                            appendLine("待确认：" + d.pendingCount)
+                            append("最后事件：" + d.lastEvent)
+                        }
+                        // 同时打到 Logcat：真机排障直接 adb logcat -s LANChat/Diag，
+                        // 不依赖 UI 是否把多行文本渲染出来。
+                        Log.i(TAG_DIAG, text.replace("\n", " | "))
+                        _diagnostics.value = text
+                    }
+                }
                 // 只有"本次连接真的收到过对端帧"才把地址记为上次对端。
                 // 否则点开一个早已失效的历史会话，会把死地址写成下次启动的自动重连目标，
                 // 启动后就一直重连到一个不存在的对端（本机自测踩到过）。
@@ -218,6 +246,9 @@ class ChatController(
     companion object {
         const val TAG = "LANChat/Link"
 
+        /** 诊断专用 TAG：真机排障用 adb logcat -s LANChat/Diag 单独看。 */
+        const val TAG_DIAG = "LANChat/Diag"
+
         /** 聊天页单页消息条数：首屏与上翻分页共用。 */
         const val DEFAULT_PAGE_SIZE = 50
     }
@@ -231,6 +262,8 @@ class ChatController(
     private fun disconnectLocked() {
         onlineJob?.cancel()
         onlineJob = null
+        diagJob?.cancel()
+        diagJob = null
         link?.close()
         transport?.close()
         link = null
@@ -238,6 +271,7 @@ class ChatController(
         _online.value = false
         _boundPort.value = 0
         _activeConvId.value = null
+        _diagnostics.value = null
         _status.value = EngineStatus.Idle
     }
 }
