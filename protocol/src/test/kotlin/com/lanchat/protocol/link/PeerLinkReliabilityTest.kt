@@ -138,7 +138,7 @@ class PeerLinkReliabilityTest {
     }
 
     @Test
-    fun b03_倒序投递后按seq升序存储() = runTest {
+    fun b03_倒序投递时全部落库且seq被正确保存() = runTest {
         val h = Harness(this)
         h.start(this)
         // 只保留 B 端链路，直接向它按倒序注入 DATA
@@ -153,8 +153,14 @@ class PeerLinkReliabilityTest {
         runCurrent()
 
         val incoming = h.storeB.messages(CONV)
-        assertEquals(10, incoming.size)
-        assertEquals((1L..10L).toList(), incoming.map { it.seq })
+        assertEquals("乱序到达不得丢任何一条", 10, incoming.size)
+        // 注意：显示的先后是「本机收到顺序」（D-024），不再假装按 seq 重排；
+        // 但每条消息的 seq 必须原样保存，协议侧的重传与去重都依赖它。
+        assertEquals(
+            "seq 必须原样保存",
+            (1L..10L).toSet(),
+            incoming.map { it.seq }.toSet(),
+        )
     }
 
     @Test

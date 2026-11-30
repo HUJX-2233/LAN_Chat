@@ -59,15 +59,18 @@ class ChatStoreContractTest {
     }
 
     @Test(timeout = 10_000)
-    fun 乱序写入后按seq时间戳msgId升序返回() = runBlocking {
+    fun 乱序到达时按本机落库顺序返回而非按seq重排() = runBlocking {
         val store = store()
+        // 网络乱序是常态：先到的可能是 seq=3 的那条。
+        // 显示顺序必须反映"我实际收到的先后"，不能被 seq 重排回看似有序的假象（D-024）。
         store.saveIncomingIfAbsent("m-3", CONV, 3, "三", 3_000, 3_000)
         store.saveIncomingIfAbsent("m-1b", CONV, 1, "一（后到）", 2_000, 2_000)
         store.saveIncomingIfAbsent("m-1a", CONV, 1, "一（先到）", 1_000, 1_000)
         store.saveIncomingIfAbsent("m-2", CONV, 2, "二", 2_500, 2_500)
 
         val ordered = store.messages(CONV).map { it.msgId }
-        assertEquals(listOf("m-1a", "m-1b", "m-2", "m-3"), ordered)
+        assertEquals("按落库先后：m-3 → m-1b → m-1a → m-2", listOf("m-3", "m-1b", "m-1a", "m-2"), ordered)
+        assertEquals("localOrder 必须连续递增", listOf(1L, 2L, 3L, 4L), store.messages(CONV).map { it.localOrder })
     }
 
     @Test(timeout = 10_000)
@@ -117,13 +120,13 @@ class ChatStoreContractTest {
             store.saveIncomingIfAbsent("m-" + seq, CONV, seq, "第 " + seq + " 条", seq, seq)
         }
 
-        // 游标是复合键 (seq, tsSent, msgId)；用远超最大值的占位游标表示"从尾部开始"。
-        val page1 = store.messagesBefore(CONV, 99_999, 99_999, "\uFFFF", 50)
+        // 游标是 (localOrder, msgId)；用远超最大值的占位游标表示"从尾部开始"。
+        val page1 = store.messagesBefore(CONV, 99_999, "\uFFFF", 50)
         assertEquals(50, page1.size)
         assertEquals(1000L, page1.last().seq)
 
         val c1 = page1.first()
-        val page2 = store.messagesBefore(CONV, c1.seq, c1.tsSent, c1.msgId, 50)
+        val page2 = store.messagesBefore(CONV, c1.localOrder, c1.msgId, 50)
         assertEquals(50, page2.size)
         assertEquals("第二页应紧接第一页之前", 950L, page2.last().seq)
 
@@ -132,20 +135,20 @@ class ChatStoreContractTest {
         assertEquals("两页不得重叠", 0, overlap)
 
         // 取 seq 1..100 之前的 100 条，实际只有 50 条（1..50）。
-        val earliest = store.messagesBefore(CONV, 51, 0, "", 100)
+        val earliest = store.messagesBefore(CONV, 51, "", 100)
         assertEquals(50, earliest.size)
         assertEquals("最早一页不应越界", 1L, earliest.first().seq)
     }
 
     @Test(timeout = 10_000)
-    fun 最后一条消息取排序最大的而非最晚写入() = runBlocking {
+    fun 最后一条消息取本机落库最晚的那条() = runBlocking {
         val store = store()
-        // 乱序写入：最后写入的是 seq 最小的那条，但"最后一条"应按 seq 取。
+        // "最后一条"= 我最后收到的，而不是 seq 最大的。会话列表预览必须与聊天页末尾一致（D-024）。
         store.saveIncomingIfAbsent("m-3", CONV, 3, "第三条", 3_000, 3_000)
         store.saveIncomingIfAbsent("m-1", CONV, 1, "第一条", 1_000, 1_000)
         store.saveIncomingIfAbsent("m-2", CONV, 2, "第二条", 2_000, 2_000)
 
-        assertEquals("m-3", store.observeLastMessage(CONV).first()?.msgId)
+        assertEquals("最后落库的是 m-2", "m-2", store.observeLastMessage(CONV).first()?.msgId)
     }
 
     @Test(timeout = 10_000)
@@ -186,7 +189,7 @@ class ChatStoreContractTest {
         var guard = 0
         while (page.isNotEmpty() && guard++ < 20) {
             val cursor = page.first()
-            page = store.messagesBefore(CONV, cursor.seq, cursor.tsSent, cursor.msgId, 50)
+            page = store.messagesBefore(CONV, cursor.localOrder, cursor.msgId, 50)
             collected += page
         }
 
@@ -204,6 +207,53 @@ class ChatStoreContractTest {
         assertTrue("重复 msgId 必须显式失败而非静默返回旧消息: " + error, error is IllegalStateException)
         assertEquals("失败的调用不得改变库内容", 1, store.messages(CONV).size)
         assertEquals("第一条正文保持不变", "第一次", store.messages(CONV).single().body)
+    }
+
+    @Test(timeout = 20_000)
+    fun 双向交替落库时显示顺序等于真实到达顺序() = runBlocking {
+        val store = store()
+        // 真实场景：我发一条、对方回一条，双方 seq 各自从 1 开始。
+        // 旧实现按 seq 排序会变成 out1,in1,out2,in2… 但其实序是 in1,out1,in2,out2…
+        // 更狠的是对方连发两条：in1(seq=1), in2(seq=2), out1(seq=1)
+        // 旧排序 -> out1(seq1), in1(seq1), in2(seq2)  ← 明显错位
+        store.saveIncomingIfAbsent("in-1", CONV, 1, "对方第 1 条", 1_000, 1_000)
+        store.saveIncomingIfAbsent("in-2", CONV, 2, "对方第 2 条", 2_000, 2_000)
+        store.appendOutgoing("out-1", CONV, "我方第 1 条", 3_000)
+
+        val ordered = store.messages(CONV).map { it.msgId }
+        assertEquals("显示顺序必须是真实到达顺序", listOf("in-1", "in-2", "out-1"), ordered)
+    }
+
+    @Test(timeout = 20_000)
+    fun 双方seq完全相同时仍按到达顺序排列() = runBlocking {
+        val store = store()
+        // 最极端：双方 seq 完全重合，且时间戳也相同（时钟同步的极端情况）。
+        // 任何基于 (seq, tsSent) 的排序都会退化成随机，只有 localOrder 能保序。
+        store.appendOutgoing("out-1", CONV, "我方", 5_000)
+        store.saveIncomingIfAbsent("in-1", CONV, 1, "对方", 5_000, 5_000)
+        store.appendOutgoing("out-2", CONV, "我方 2", 5_000)
+        store.saveIncomingIfAbsent("in-2", CONV, 2, "对方 2", 5_000, 5_000)
+
+        assertEquals(
+            listOf("out-1", "in-1", "out-2", "in-2"),
+            store.messages(CONV).map { it.msgId },
+        )
+    }
+
+    @Test(timeout = 20_000)
+    fun localOrder会话内单调且不重复() = runBlocking {
+        val store = store()
+        repeat(30) { index ->
+            if (index % 2 == 0) {
+                store.saveIncomingIfAbsent("in-$index", CONV, (index / 2 + 1).toLong(), "对方 $index", index.toLong(), index.toLong())
+            } else {
+                store.appendOutgoing("out-$index", CONV, "我方 $index", index.toLong())
+            }
+        }
+        val orders = store.messages(CONV).map { it.localOrder }
+        assertEquals("条数", 30, orders.size)
+        assertEquals("localOrder 必须连续且单调", (1L..30L).toList(), orders)
+        assertEquals("不得重复", 30, orders.toSet().size)
     }
 
     companion object {

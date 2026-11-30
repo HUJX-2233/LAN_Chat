@@ -111,8 +111,7 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
             try {
                 val page = controller.messagesBefore(
                     convId = convId,
-                    beforeSeq = cursor.seq,
-                    beforeTsSent = cursor.tsSent,
+                    beforeOrder = cursor.localOrder,
                     beforeMsgId = cursor.msgId,
                 )
                 if (page.isEmpty()) {

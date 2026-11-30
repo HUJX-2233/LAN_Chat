@@ -15,7 +15,7 @@ import com.lanchat.data.entity.PeerEntity
 
 @Database(
     entities = [ConversationEntity::class, MessageEntity::class, PeerEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class LanChatDatabase : RoomDatabase() {
@@ -36,9 +36,41 @@ abstract class LanChatDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 → v3：引入本机显示序号 localOrder（D-024）。
+         *
+         * 旧版按 `(seq, tsSent, msgId)` 排序，而 seq 是双方各自从 1 开始的，
+         * 双向对话会被交织成 A1,B1,A2,B2——这就是"消息乱序"。
+         *
+         * 迁移要点：**按旧排序给历史消息补号**，保证升级前后用户看到的顺序不变；
+         * 不能全部填 0，否则所有历史消息挤在同一个序号上。
+         */
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE conversations ADD COLUMN lastLocalOrder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE messages ADD COLUMN localOrder INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS index_messages_convId_localOrder ON messages(convId, localOrder)")
+                // 按旧排序（seq, tsSent, msgId）逐会话补号：用相关子查询数"排在我前面的行数"。
+                db.execSQL(
+                    "UPDATE messages SET localOrder = (" +
+                        "SELECT COUNT(*) FROM messages AS m2 " +
+                        "WHERE m2.convId = messages.convId AND (" +
+                        "m2.seq < messages.seq OR " +
+                        "(m2.seq = messages.seq AND m2.tsSent < messages.tsSent) OR " +
+                        "(m2.seq = messages.seq AND m2.tsSent = messages.tsSent AND m2.msgId <= messages.msgId)" +
+                        "))",
+                )
+                // 会话的 lastLocalOrder 取该会话最大 localOrder。
+                db.execSQL(
+                    "UPDATE conversations SET lastLocalOrder = " +
+                        "COALESCE((SELECT MAX(localOrder) FROM messages WHERE messages.convId = conversations.id), 0)",
+                )
+            }
+        }
+
         fun build(context: Context): LanChatDatabase =
             Room.databaseBuilder(context.applicationContext, LanChatDatabase::class.java, "lanchat.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
     }
 }

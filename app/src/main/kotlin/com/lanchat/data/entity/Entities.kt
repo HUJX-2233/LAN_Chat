@@ -14,11 +14,15 @@ data class ConversationEntity(
     val peerPort: Int,
     val lastSeq: Long = 0L,
     val lastMsgAt: Long = 0L,
+    /** 本机已分配的最大消息显示序号，落库时自增取号（跨设备排序的唯一依据）。 */
+    val lastLocalOrder: Long = 0L,
 )
 
 /**
- * messages：msgId 主键天然去重；(convId, seq, outgoing) 唯一索引兜底"对端重号"。
- * status 存枚举名，避免 TypeConverter，迁移时可读。
+ * messages：msgId 主键天然去重。
+ *
+ * 两套序号：`seq` 是发送方的会话内序号（协议用，两台设备各自从 1 开始）；
+ * `localOrder` 是本机落库序号（显示用）。用 `seq` 做显示序会把双方消息交织，见 D-024。
  */
 @Entity(
     tableName = "messages",
@@ -31,9 +35,10 @@ data class ConversationEntity(
         ),
     ],
     indices = [
-        // 去重只认 msgId 主键；(convId, seq) 只用于排序与乱序检测，不能唯一，
-        // 否则对端卸载重装后序号从 1 重来会把新消息判成重复。
+        // 去重只认 msgId 主键；(convId, seq) 只用于协议侧乱序检测，不能唯一。
         Index(value = ["convId", "seq"]),
+        // 显示顺序与分页按本机序号走。
+        Index(value = ["convId", "localOrder"]),
     ],
 )
 data class MessageEntity(
@@ -46,6 +51,8 @@ data class MessageEntity(
     val outgoing: Boolean,
     val status: String,
     val attempts: Int = 0,
+    /** 本机会话内单调序号（显示顺序）。迁移时按旧排序补号。 */
+    val localOrder: Long = 0L,
 )
 
 /** 对端设备信息；online 落库只是为了重启后先显示上次状态。 */

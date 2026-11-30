@@ -23,6 +23,9 @@ interface ConversationDao {
     @Query("UPDATE conversations SET lastSeq = :seq WHERE id = :id")
     suspend fun updateLastSeq(id: String, seq: Long)
 
+    @Query("UPDATE conversations SET lastLocalOrder = :order WHERE id = :id")
+    suspend fun updateLastLocalOrder(id: String, order: Long)
+
     @Query("UPDATE conversations SET lastMsgAt = :at WHERE id = :id")
     suspend fun updateLastMsgAt(id: String, at: Long)
 
@@ -41,42 +44,41 @@ interface ConversationDao {
 
 @Dao
 interface MessageDao {
-    // 排序责任在存储层（review.md §3.5）：seq 主序，tsSent 仅用于跨方向同序号时定序。
-    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    // 排序责任在存储层（review.md §3.5）：主序是 localOrder（本机落库顺序），
+    // 不能用 seq——双方 seq 各自从 1 开始，会交织（D-024）。
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY localOrder ASC, msgId ASC")
     fun observe(convId: String): Flow<List<MessageEntity>>
 
     /** 只取最近 limit 条：先按倒序截断，再交给上层按升序展示（E-04）。 */
-    @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit) ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    @Query("SELECT * FROM (SELECT * FROM messages WHERE convId = :convId ORDER BY localOrder DESC, msgId DESC LIMIT :limit) ORDER BY localOrder ASC, msgId ASC")
     fun observeRecent(convId: String, limit: Int): Flow<List<MessageEntity>>
 
     /**
-     * 早于复合游标 (seq, tsSent, msgId) 的最近 limit 条，用于上翻加载更早历史。
-     * 必须用复合键：出站与入站 seq 独立编号，同一 seq 会有两行（R-501）。
+     * 早于复合游标的最近 limit 条。localOrder 是会话内唯一且单调的，
+     * 所以游标只需 (localOrder, msgId) 两段，不必再拼 seq/tsSent（R-501 已由 D-024 根治）。
      */
     @Query(
         "SELECT * FROM (" +
             "SELECT * FROM messages WHERE convId = :convId AND (" +
-            "seq < :beforeSeq OR " +
-            "(seq = :beforeSeq AND tsSent < :beforeTsSent) OR " +
-            "(seq = :beforeSeq AND tsSent = :beforeTsSent AND msgId < :beforeMsgId)" +
-            ") ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT :limit" +
-            ") ORDER BY seq ASC, tsSent ASC, msgId ASC",
+            "localOrder < :beforeOrder OR " +
+            "(localOrder = :beforeOrder AND msgId < :beforeMsgId)" +
+            ") ORDER BY localOrder DESC, msgId DESC LIMIT :limit" +
+            ") ORDER BY localOrder ASC, msgId ASC",
     )
     suspend fun before(
         convId: String,
-        beforeSeq: Long,
-        beforeTsSent: Long,
+        beforeOrder: Long,
         beforeMsgId: String,
         limit: Int,
     ): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq ASC, tsSent ASC, msgId ASC")
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY localOrder ASC, msgId ASC")
     suspend fun list(convId: String): List<MessageEntity>
 
-    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT 1")
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY localOrder DESC, msgId DESC LIMIT 1")
     fun observeLast(convId: String): Flow<MessageEntity?>
 
-    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY seq DESC, tsSent DESC, msgId DESC LIMIT 1")
+    @Query("SELECT * FROM messages WHERE convId = :convId ORDER BY localOrder DESC, msgId DESC LIMIT 1")
     suspend fun last(convId: String): MessageEntity?
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)

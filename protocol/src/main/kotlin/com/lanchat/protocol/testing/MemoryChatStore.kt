@@ -74,6 +74,7 @@ class MemoryChatStore : ChatStore {
             // 与 Room 实现一致：重复 msgId 视为调用方错误，不能静默返回旧消息（R-406）。
             check(!messages.containsKey(msgId)) { "appendOutgoing 收到重复 msgId：" + msgId }
             val seq = conv.lastSeq + 1
+            val order = conv.lastLocalOrder + 1
             val message = ChatMessage(
                 msgId = msgId,
                 convId = convId,
@@ -83,8 +84,13 @@ class MemoryChatStore : ChatStore {
                 tsReceived = System.currentTimeMillis(),
                 outgoing = true,
                 status = MessageStatus.PENDING,
+                localOrder = order,
             )
-            conversations[convId] = conv.copy(lastSeq = seq, lastMsgAt = maxOf(conv.lastMsgAt, ts))
+            conversations[convId] = conv.copy(
+                lastSeq = seq,
+                lastMsgAt = maxOf(conv.lastMsgAt, ts),
+                lastLocalOrder = order,
+            )
             messages[msgId] = message
             bump()
             message
@@ -105,9 +111,11 @@ class MemoryChatStore : ChatStore {
         tsSent: Long,
         tsReceived: Long,
     ): Boolean = mutex.withLock {
-        // 去重只认 msgId（主键）。seq 只用于排序：对端卸载重装后序号会从 1 重来，
+        // 去重只认 msgId（主键）。seq 只用于协议侧乱序检测：对端卸载重装后序号会从 1 重来，
         // 同 seq 但不同 msgId 是新消息，必须落库，否则"已回 ACK 却丢失"。
         if (messages.containsKey(msgId)) return@withLock false
+        val conv = conversations[convId]
+        val order = (conv?.lastLocalOrder ?: 0L) + 1
         messages[msgId] = ChatMessage(
             msgId = msgId,
             convId = convId,
@@ -117,8 +125,14 @@ class MemoryChatStore : ChatStore {
             tsReceived = tsReceived,
             outgoing = false,
             status = MessageStatus.ACKED,
+            localOrder = order,
         )
-        conversations[convId]?.let { conversations[convId] = it.copy(lastMsgAt = maxOf(it.lastMsgAt, tsSent)) }
+        conversations[convId]?.let {
+            conversations[convId] = it.copy(
+                lastMsgAt = maxOf(it.lastMsgAt, tsSent),
+                lastLocalOrder = order,
+            )
+        }
         bump()
         true
     }
@@ -145,26 +159,20 @@ class MemoryChatStore : ChatStore {
 
     override suspend fun messagesBefore(
         convId: String,
-        beforeSeq: Long,
-        beforeTsSent: Long,
+        beforeOrder: Long,
         beforeMsgId: String,
         limit: Int,
     ): List<ChatMessage> = mutex.withLock {
-        // 复合游标比较：与 MessageOrder.COMPARATOR 的 (seq, tsSent, msgId) 完全一致（R-501）。
-        val cursor = ChatMessage(
-            msgId = beforeMsgId,
-            convId = convId,
-            seq = beforeSeq,
-            body = "",
-            tsSent = beforeTsSent,
-            tsReceived = 0,
-            outgoing = false,
-            status = MessageStatus.PENDING,
-        )
         messages.values
-            .filter { it.convId == convId && MessageOrder.COMPARATOR.compare(it, cursor) < 0 }
+            .filter { it.convId == convId && compareToCursor(it, beforeOrder, beforeMsgId) < 0 }
             .sortedWith(MessageOrder.COMPARATOR)
             .takeLast(limit)
+    }
+
+    /** 与显示排序 `(localOrder, msgId)` 完全一致的游标比较。 */
+    private fun compareToCursor(message: ChatMessage, order: Long, msgId: String): Int {
+        val byOrder = message.localOrder.compareTo(order)
+        return if (byOrder != 0) byOrder else message.msgId.compareTo(msgId)
     }
 
     override fun observeLastMessage(convId: String): Flow<ChatMessage?> =

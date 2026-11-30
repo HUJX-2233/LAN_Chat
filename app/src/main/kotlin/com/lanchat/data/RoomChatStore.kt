@@ -54,6 +54,9 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         body: String,
         ts: Long,
     ): ChatMessage = db.withTransaction {
+        val conv = convDao.find(convId) ?: error("conversation not found: " + convId)
+        val order = conv.lastLocalOrder + 1
+        convDao.updateLastLocalOrder(convId, order)
         val entity = MessageEntity(
             msgId = msgId,
             convId = convId,
@@ -64,6 +67,7 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             outgoing = true,
             status = MessageStatus.PENDING.name,
             attempts = 0,
+            localOrder = order,
         )
         messageDao.insertIgnore(entity)
         convDao.raiseLastMsgAt(convId, ts)
@@ -78,7 +82,10 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
     ): ChatMessage = db.withTransaction {
         val conv = convDao.find(convId) ?: error("conversation not found: " + convId)
         val seq = conv.lastSeq + 1
+        // 显示序号与 seq 各自自增：seq 对端也可能在用，localOrder 只属于本机。
+        val order = conv.lastLocalOrder + 1
         convDao.updateLastSeq(convId, seq)
+        convDao.updateLastLocalOrder(convId, order)
         val entity = MessageEntity(
             msgId = msgId,
             convId = convId,
@@ -89,6 +96,7 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             outgoing = true,
             status = MessageStatus.PENDING.name,
             attempts = 0,
+            localOrder = order,
         )
         val rowId = messageDao.insertIgnore(entity)
         // msgId 是 UUID，撞号说明调用方复用了同一 id（例如重试逻辑写错）：
@@ -114,6 +122,10 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         tsSent: Long,
         tsReceived: Long,
     ): Boolean = db.withTransaction {
+        // 先查重：重复包不该占用显示序号，否则会留下空洞（虽无害，但会让序号不连续）。
+        if (messageDao.find(msgId) != null) return@withTransaction false
+        val conv = convDao.find(convId) ?: error("conversation not found: " + convId)
+        val order = conv.lastLocalOrder + 1
         val entity = MessageEntity(
             msgId = msgId,
             convId = convId,
@@ -124,12 +136,14 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
             outgoing = false,
             status = MessageStatus.ACKED.name,
             attempts = 0,
+            localOrder = order,
         )
-        // msgId 是主键：插入被忽略只可能是同一条消息重复到达；seq 重复不再拒收。
         val rowId = messageDao.insertIgnore(entity)
         if (rowId == -1L) {
+            // 并发下仍可能撞主键：此时不推进 lastLocalOrder。
             false
         } else {
+            convDao.updateLastLocalOrder(convId, order)
             convDao.raiseLastMsgAt(convId, tsSent)
             true
         }
@@ -149,12 +163,11 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
 
     override suspend fun messagesBefore(
         convId: String,
-        beforeSeq: Long,
-        beforeTsSent: Long,
+        beforeOrder: Long,
         beforeMsgId: String,
         limit: Int,
     ): List<ChatMessage> =
-        messageDao.before(convId, beforeSeq, beforeTsSent, beforeMsgId, limit).map { it.toModel() }
+        messageDao.before(convId, beforeOrder, beforeMsgId, limit).map { it.toModel() }
 
     override fun observeLastMessage(convId: String): Flow<ChatMessage?> =
         messageDao.observeLast(convId).map { it?.toModel() }
@@ -175,6 +188,7 @@ internal fun ConversationEntity.toModel(): Conversation = Conversation(
     peerPort = peerPort,
     lastSeq = lastSeq,
     lastMsgAt = lastMsgAt,
+    lastLocalOrder = lastLocalOrder,
 )
 
 internal fun MessageEntity.toModel(): ChatMessage = ChatMessage(
@@ -187,4 +201,5 @@ internal fun MessageEntity.toModel(): ChatMessage = ChatMessage(
     outgoing = outgoing,
     status = MessageStatus.fromDb(status),
     attempts = attempts,
+    localOrder = localOrder,
 )
