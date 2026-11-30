@@ -82,4 +82,28 @@ class BottomScrollPolicyTest {
             ),
         )
     }
+
+    // ------------------------------------------------------------ 键盘弹出（D-026）
+
+    @Test
+    fun 键盘弹出且有消息时无条件贴底() {
+        assertTrue(
+            "视口变矮后 lastVisible 会落后于 total，看似上翻其实是被挤走，必须无条件贴底",
+            BottomScrollPolicy.shouldRealignAfterShrink(imeVisible = true, hasMessages = true),
+        )
+    }
+
+    @Test
+    fun 键盘收起时不动作() {
+        assertFalse(
+            BottomScrollPolicy.shouldRealignAfterShrink(imeVisible = false, hasMessages = true),
+        )
+    }
+
+    @Test
+    fun 没有消息时不做无意义的滚动() {
+        assertFalse(
+            BottomScrollPolicy.shouldRealignAfterShrink(imeVisible = true, hasMessages = false),
+        )
+    }
 }

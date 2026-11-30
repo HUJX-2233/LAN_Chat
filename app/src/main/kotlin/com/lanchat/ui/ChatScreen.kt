@@ -6,12 +6,15 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,14 +37,17 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,14 +72,19 @@ import com.lanchat.ui.theme.TextPrimary
 import com.lanchat.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 private const val LOAD_OLDER_THRESHOLD = 8
+
+/** 键盘动画约 300ms；视口高度需稳定这么久才认为布局已定型。 */
+private const val IME_SETTLE_MS = 350L
 
 /**
  * 聊天页（UI 原型第 2、3 屏）：四态尾标、离线横幅、300 字计数、长文本不撑破气泡。
  * 消息顺序由数据层保证，这里不排序（review.md §3.5）。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     header: ChatHeaderUi,
@@ -146,7 +157,39 @@ fun ChatScreen(
             }
     }
 
-    Column(Modifier.fillMaxSize().background(ScreenBg)) {
+    // 键盘弹出会改变列表可用高度，必须重新贴底，否则最后一条被输入框遮住（D-026）。
+    //
+    // 监听 LazyColumn 视口高度：键盘出现 → 视口变矮 → 重新贴底。
+    // 两个必须踩对的点（都靠实测日志才定位到）：
+    //   1. debounce 等键盘动画结束，否则滚完又被下一帧挤走；
+    //   2. **视口变矮时不能判断"是否在底部"**。键盘压缩后 lastVisible 会瞬间落后于 total，
+    //      看起来像"用户上翻了"，其实是被挤走的；此时必须无条件贴底。
+    val latestMessages by rememberUpdatedState(messages)
+    LaunchedEffect(listState) {
+        var previousHeight = 0
+        snapshotFlow { listState.layoutInfo.viewportSize.height }
+            .distinctUntilChanged()
+            .debounce(IME_SETTLE_MS)
+            .collect { height ->
+                if (height <= 0) return@collect
+                val shrunk = previousHeight > 0 && height < previousHeight
+                previousHeight = height
+                // 键盘压缩视口后 lastVisible 会落后于 total，此时不能判断"是否在底部"
+                // （看起来像上翻，其实是被挤走），必须无条件贴底。
+                if (!BottomScrollPolicy.shouldRealignAfterShrink(shrunk, latestMessages.isNotEmpty())) return@collect
+                withFrameNanos { }
+                listState.scrollToItem(latestMessages.size - 1)
+            }
+    }
+
+    // 键盘弹出时整体上移：在根容器统一处理，列表与输入框一起被让出来（D-026）。
+    // 用 imePadding 让容器在键盘区域「让位」：内部 weight(1f) 的列表随之变矮。
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(ScreenBg)
+            .imePadding(),
+    ) {
         ChatTopBar(header = header, onBack = onBack)
 
         if (!connected) {
@@ -327,7 +370,8 @@ private fun InputBar(
         Modifier
             .fillMaxWidth()
             .background(SurfaceWhite)
-            .imePadding()
+            // imePadding 由外层根容器统一处理（D-026）：
+            // 如果加在这里，列表高度不会跟着键盘缩减，最后一条会被输入框遮住。
             .padding(horizontal = 10.dp, vertical = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.Bottom) {

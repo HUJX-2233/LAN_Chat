@@ -27,4 +27,17 @@ object BottomScrollPolicy {
         if (totalItems <= 0) return false
         return lastVisibleIndex >= totalItems - 1 - BOTTOM_TOLERANCE
     }
+
+    /**
+     * 键盘弹出导致视口变矮时，是否要重新贴底（D-026）。
+     *
+     * **无条件贴底**，不做"是否在底部"的判断。原因（靠实测日志才定位）：
+     * 键盘压缩视口后，`lastVisible` 会瞬间落后于 `totalItems`——看起来像"用户上翻了"，
+     * 其实是被键盘挤走的。此时若按常规规则跳过，最后一条就会被输入框遮住。
+     *
+     * 代价：如果用户正上翻历史时恰好弹出键盘，会被拉到底部。这是可接受的权衡——
+     * 弹键盘通常意味着用户要输入，看最新消息才是他真正想做的。
+     */
+    fun shouldRealignAfterShrink(imeVisible: Boolean, hasMessages: Boolean): Boolean =
+        imeVisible && hasMessages
 }
