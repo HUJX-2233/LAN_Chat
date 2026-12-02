@@ -79,9 +79,19 @@ abstract class LanChatDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * 全部迁移链。对外可见是为了让 `androidTest` 的迁移用例能直接喂给 `MigrationTestHelper`；
+         * 业务代码请用 [build]，不要自己拼迁移数组。
+         *
+         * 必须定义在三个 Migration 之后：Kotlin 的 companion object 属性按书写顺序初始化，
+         * 写在前面会拿到 null。
+         */
+        @JvmField
+        val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+
         fun build(context: Context): LanChatDatabase =
             Room.databaseBuilder(context.applicationContext, LanChatDatabase::class.java, "lanchat.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(*MIGRATIONS)
                 .build()
     }
 }

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "LANChat"
-include(":protocol", ":app")
+include(":protocol", ":protocol-test", ":app")

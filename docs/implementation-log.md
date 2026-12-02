@@ -155,11 +155,29 @@
 | 合同用例补强 | `observeLastMessage` 3 例（乱序写入取最大 seq、同 seq 定序、空会话） |
 | 滚动首帧 | 用 `rememberSaveable` 标记首次定位，修掉 `totalItemsCount == 0` 恒为真的误判（R-303） |
 | 提交纪律 | `review.md §5` 增加硬性门禁：跨模块接口变更必须跑 `:app:assembleDebug`（R-401 教训） |
-| 单测 | **64 个全绿** |
+| 单测 | **64 个全绿**（M6 当时的数字；D-023~D-030 之后为 86，见 M7） |
 | Release 包 | `app-release.apk` 6.7MB，`apksigner verify` 通过；安装后可正常收发（`send → ack`，对端 `unique=1`） |
 | Release 洁净性 | dex 中搜索「弱网模拟 / 丢包率 / 重复率」全部 absent，Debug 包全部 found；设置面板 `SeekBar` 数量 0 |
 | 演示脚本 | `docs/demo-script.md`：3 分钟主流程 + 加演 + 失败预案 + 三个硬问题口径 |
 | 门禁结论 | **G5 代码侧达成**；真机双机演示与三次连跑仍待现场执行（见第 6 节） |
+
+### M7 · 测试结构补强（G5 之后，2026-12-02）
+
+门禁已过，但 G5 报告里自认的两个缺口是结构性的：合同断言只跑内存替身、迁移 SQL 没有回归保护。
+本节记录把它们补成自动化。
+
+| 项 | 结果 |
+|---|---|
+| 缺口定位 | 21 条 `ChatStoreContractTest` 断言只作用于 `MemoryChatStore`；`RoomChatStore` 靠人工抽验。v1→v4 三个迁移只手工跑过一次 sqlite3（test-report 限制 3） |
+| 共享 suite | 新增 `:protocol-test` 模块（纯 JVM 库，不进 APK），合同断言全部挪进 `ChatStoreContract` 抽象基类 |
+| JVM 侧 | `:protocol` 的 `ChatStoreContractTest` 改为继承基类、只实现 `newStore()`，21 例照旧全绿 |
+| Android 侧 | 新增 `app/src/androidTest/.../RoomChatStoreContractTest`，继承**同一个基类**，对真实 `RoomChatStore`（内存库）跑同一份断言 |
+| 迁移测试 | 新增 `LanChatDatabaseMigrationTest` 5 例，用 `MigrationTestHelper` 逐跳 `runMigrationsAndValidate`（会比对表结构，不只是跑 SQL） |
+| 迁移断言 | v1→v2 唯一索引消失且同 seq 两条能共存；v2→v3 乱序写入的历史按旧排序补号成连续 `localOrder`、会话 `lastLocalOrder` 取最大值、空会话为 0；v3→v4 历史 `alias` 为 NULL；v1 直升 v4 数据一条不少 |
+| 配套改动 | `LanChatDatabase.MIGRATIONS` 对外暴露（必须定义在三个 Migration 之后，否则 Kotlin 按序初始化会拿到 null）；`androidTest` 源集挂上 `app/schemas` 供 `MigrationTestHelper` 读历史 schema |
+| 执行 | `./gradlew :app:connectedDebugAndroidTest` → **26 例全绿**（21 合同 + 5 迁移），Pixel_6_API35，耗时 6.6s |
+| JVM 回归 | `./gradlew :protocol:test :app:testDebugUnitTest` → **86 例全绿、0 失败** |
+| 剩余缺口 | 仍无 Compose UI 测试（滚动/键盘/改名交互）、无真机用例；这两块继续挂第 6 节 |
 
 ### 环境问题（续）
 

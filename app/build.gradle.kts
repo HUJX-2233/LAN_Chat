@@ -52,6 +52,11 @@ android {
     packaging {
         resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
+
+    sourceSets {
+        // MigrationTestHelper 从 assets 读各历史版本的 schema JSON 来建库和校验表结构。
+        getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    }
 }
 
 kotlin {
@@ -88,4 +93,12 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+
+    // androidTest：Room 真实路径 + 迁移。
+    // 合同断言来自 :protocol-test，与 JVM 侧 MemoryChatStore 跑同一份（test-report 限制 3）。
+    androidTestImplementation(project(":protocol-test"))
+    androidTestImplementation("androidx.test:core-ktx:1.6.1")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit-ktx:1.2.1")
+    androidTestImplementation("androidx.room:room-testing:2.6.1")
 }

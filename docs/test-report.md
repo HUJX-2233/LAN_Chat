@@ -1,8 +1,9 @@
-# 测试报告（G2 协议质量目标 · G3 后台可用 · G4 边界收敛 · G5 收口）
+# 测试报告（G2 协议质量目标 · G3 后台可用 · G4 边界收敛 · G5 收口 · M7 测试结构补强）
 
 > 对应 test-plan.md 的 A（协议与编解码）、B（可靠性与去重）、F（边界异常）、E（UI 性能）四组。
-> 执行命令：`gradlew :protocol:test :app:testDebugUnitTest`
-> 执行时间：2026-11-29 · 结果：**64 个用例全绿**、`:app:assembleDebug` 与 `:app:assembleRelease` 均通过
+> 执行命令：`gradlew :protocol:test :app:testDebugUnitTest`（JVM）、`gradlew :app:connectedDebugAndroidTest`（设备）
+> 执行时间：2026-11-29 首轮 · **2026-12-02 复跑（含 M7）**
+> 结果：**JVM 86 例 + 设备 26 例全绿、0 失败**；`:app:assembleDebug` / `:app:assembleRelease` / `:app:assembleDebugAndroidTest` 均通过
 
 ---
 
@@ -10,7 +11,7 @@
 
 | 门禁 | 结论 | 证据强度 |
 |---|---|---|
-| G2 协议达标 | **通过** | 自动化（纯 JVM，64 例） |
+| G2 协议达标 | **通过** | 自动化（纯 JVM，86 例） |
 | G3 后台可用 | **通过** | 自动化 + 模拟器实测 |
 | G4 边界收敛 | **通过** | 自动化 + 模拟器实测 + 直查 SQLite |
 | G5 收口 | **代码侧达成** | Release 包可装可收发；**真机双机与三次连跑未执行** |
@@ -111,12 +112,31 @@
 
 | 组 | 用例 | 结果 |
 |---|---|---|
-| ChatStore 合同 | 重复 msgId / 撞号入库 / ACKED 终态 / 并发取号 / 排序 / pendingOutgoing / 取号落库同事务 / 最近 N 条 / 上翻分页 | 9/9 ✅ |
+| ChatStore 合同（JVM / MemoryChatStore） | 21 例：重复 msgId / 撞号入库 / ACKED 终态 / 并发取号 / 本地序号排序 / pendingOutgoing / 取号落库同事务 / 最近 N 条 / 上翻分页 / 双向撞号上翻 / 会话改名 4 例 | 21/21 ✅ |
+| **ChatStore 合同（设备 / RoomChatStore）** | **与上面同一份断言，真实 SQLite 路径**（M7） | **21/21 ✅** |
+| **Room 迁移 v1→v4** | **v1→v2 唯一索引消失、v2→v3 按旧序补 localOrder、空会话补 0、v3→v4 alias 为 NULL、v1 直升 v4 数据完整**（M7） | **5/5 ✅** |
 | 生命周期 | 关闭停止心跳与重发 / 幂等关闭 / 关闭后拒绝发送 / start 幂等 / 重开 seq 接着增长 | 5/5 ✅ |
 | 传输 | 同端口二次绑定抛 BindException（F-02）/ 关闭后可重新绑定同一端口 | 2/2 ✅ |
 | 输入校验 | 合法地址解析、非法 IP/端口全部拒绝（F-01） | 3/3 ✅ |
 | 前台服务文案 | 未连接 / 在线 / 离线（不得声称即时送达）/ 链路异常带原因 | 4/4 ✅ |
-| 边界与积压 | 空白/超长/emoji 拒绝、连点 50 次、积压窗口、单轮批量、未发出不可催、坏配置立即失败 | 13/13 ✅ |
+| 边界与积压 | 空白/超长/emoji 拒绝、连点 50 次、积压窗口、单轮批量、坏配置立即失败 | 13/13 ✅ |
+| UI 纯函数 | 滚到底策略 9 例（D-025/D-026）、重试文案 4 例（D-029） | 13/13 ✅ |
+
+**执行明细（2026-12-02 复跑，本机实测）**
+
+```
+:protocol:test :app:testDebugUnitTest  → 86 例, 0 失败
+  FrameCodecTest 11 / PeerLinkReliabilityTest 14 / PeerLinkBoundaryTest 17
+  ChatStoreContractTest 21 / UdpTransportTest 2 / UdpLoopbackIntegrationTest 1
+  ServiceStatusTextTest 4 / BottomScrollPolicyTest 9 / RetryLabelTest 4 / EndpointTest 3
+
+:app:connectedDebugAndroidTest (Pixel_6_API35) → 26 例, 0 失败（6.6s）
+  RoomChatStoreContractTest 21 / LanChatDatabaseMigrationTest 5
+```
+
+> **口径变化（M7）**：此前"21 条合同断言"只证明内存替身符合预期，线上跑的 Room 实现没有自动化覆盖。
+> 现在同一份 `ChatStoreContract` 由 `MemoryChatStore` 与 `RoomChatStore` 各跑一遍，
+> 迁移链也有 `runMigrationsAndValidate` 的结构校验。test-report 限制 3 的一部分已关闭。
 
 ---
 
@@ -127,6 +147,8 @@
 - **G4 结论：通过（自动化 + 模拟器口径）**。F 组可自动化项全绿，1000 条历史分页加载无 ANR，直查 SQLite 的数据完整性验证通过。
 - **限制 1**：低延迟结论来自 JVM 回环，是真实 LAN 的代理指标；真机 RTT 需在 W5/W6 复测并写入终稿。
 - **限制 2**：UI 200 条连发不掉帧属 E 组剩余项，本报告未覆盖帧率数据。
-- **限制 3**：Room 实现与内存实现共用同一份断言目前只覆盖内存版；Room 版通过模拟器真实链路与直查 SQLite 抽验。
+- **限制 3**：~~Room 实现与内存实现共用同一份断言目前只覆盖内存版~~ **已在 M7 关闭**：`RoomChatStoreContractTest` 对真实 SQLite 跑同一份 21 条断言，另加 5 条迁移用例。
 - **限制 4**：G3 的锁屏用例在模拟器上执行，Doze 行为比真机宽松；D-02 的"锁屏 5 分钟"须在 W6 用真机复测。
 - **限制 5**：F-03（飞行模式）、F-04（对端卸载长期离线）需真机现场条件，未在本轮执行。
+- **限制 6（M7 新增）**：仍无 Compose UI 测试。滚动/键盘/改名后的界面表现靠模拟器手工验证，
+  改 `ChatScreen.kt`（如 D-025/D-026 的滚动逻辑）不会被自动化拦下，只能靠 `BottomScrollPolicy` 纯函数的 9 条单测兜住策略部分。

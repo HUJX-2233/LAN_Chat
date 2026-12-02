@@ -20,6 +20,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
+    // 合同断言与 Room 侧的 androidTest 共用一份（:protocol-test）。
+    testImplementation(project(":protocol-test"))
 }
 
 tasks.test {
