@@ -273,22 +273,16 @@ class PeerLinkBoundaryTest {
     }
 
     @Test
-    fun r111_未发出的消息催一下不生效() = runTest {
+    fun r110_单轮批量上限内只发最早的一条() = runTest {
         val config = PeerLinkConfig(maxPending = 2, maxBatchPerRound = 1, batchPacingMs = 5_000)
         val transport = RecordingTransport(testScheduler)
         val (link, _) = harness(this, config, transport)
 
         val first = link.send("第一条")
-        val second = link.send("第二条")
+        link.send("第二条")
         runCurrent()
         assertEquals("maxBatchPerRound=1 时只有一条被发出", 1, transport.dataFrames().size)
-
-        transport.dataFrames().forEach { assertEquals(first, it.first.msgId) }
-
-        // 第二条还在队列里没发出过，催一下不应产生新包（R-111 的口径）。
-        link.resendNow(second)
-        runCurrent()
-        assertEquals("未发出过的消息不应被催出额外的包", 1, transport.dataFrames().size)
+        assertEquals("发出的应该是队列里最早的那条", first, transport.dataFrames().single().first.msgId)
         link.close()
     }
 

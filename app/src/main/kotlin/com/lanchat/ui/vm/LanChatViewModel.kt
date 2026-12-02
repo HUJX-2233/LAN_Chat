@@ -161,10 +161,6 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun resendNow(msgId: String) {
-        controller.resendNow(msgId)
-    }
-
     /**
      * 重命名会话。传空字符串表示清除别名、恢复显示对端名字。
      * 名字存的是用户别名，不会被对端后续的 HELLO 覆盖。

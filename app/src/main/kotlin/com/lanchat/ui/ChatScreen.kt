@@ -95,7 +95,6 @@ fun ChatScreen(
     onReconnect: () -> Unit = {},
     onBack: () -> Unit,
     onSend: (String) -> Unit,
-    onResend: (String) -> Unit = {},
 ) {
     var draft by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
@@ -206,7 +205,7 @@ fun ChatScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             items(messages, key = { it.msgId }) { message ->
-                MessageRow(message = message, peerName = header.peerName, onResend = onResend)
+                MessageRow(message = message, peerName = header.peerName)
             }
         }
         InputBar(
@@ -291,7 +290,7 @@ private fun OfflineBanner() {
 }
 
 @Composable
-private fun MessageRow(message: MessageUi, peerName: String, onResend: (String) -> Unit) {
+private fun MessageRow(message: MessageUi, peerName: String) {
     Row(
         Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.Bottom,
@@ -299,13 +298,13 @@ private fun MessageRow(message: MessageUi, peerName: String, onResend: (String) 
         if (message.outgoing) {
             Spacer(Modifier.width(40.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-                BubbleColumn(message, onResend)
+                BubbleColumn(message)
             }
         } else {
             PeerAvatar(name = peerName, size = 26.dp)
             Spacer(Modifier.width(8.dp))
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                BubbleColumn(message, onResend)
+                BubbleColumn(message)
             }
             Spacer(Modifier.width(40.dp))
         }
@@ -313,7 +312,7 @@ private fun MessageRow(message: MessageUi, peerName: String, onResend: (String) 
 }
 
 @Composable
-private fun BubbleColumn(message: MessageUi, onResend: (String) -> Unit) {
+private fun BubbleColumn(message: MessageUi) {
     val shape = RoundedCornerShape(
         topStart = 13.dp,
         topEnd = 13.dp,
@@ -341,17 +340,6 @@ private fun BubbleColumn(message: MessageUi, onResend: (String) -> Unit) {
             if (message.outgoing) {
                 Spacer(Modifier.width(5.dp))
                 StatusTail(status = message.status, attempts = message.attempts, onBubble = false)
-                if (!message.status.isTerminal && message.attempts > 0) {
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        "催一下",
-                        fontSize = 10.sp,
-                        color = BrandBlue,
-                        modifier = Modifier
-                            .clickable { onResend(message.msgId) }
-                            .padding(horizontal = 2.dp, vertical = 2.dp),
-                    )
-                }
             }
         }
     }

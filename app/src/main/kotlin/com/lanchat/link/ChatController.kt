@@ -228,10 +228,6 @@ class ChatController(
         peerLink.send(text)
     }
 
-    fun resendNow(msgId: String) {
-        link?.resendNow(msgId)
-    }
-
     /** 重命名会话（设置用户别名）。传空表示清除别名、恢复显示对端名字。 */
     suspend fun renameConversation(convId: String, alias: String?) {
         store.renameConversation(convId, alias)

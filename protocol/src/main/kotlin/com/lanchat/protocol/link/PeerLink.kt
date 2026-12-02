@@ -216,19 +216,6 @@ class PeerLink(
         return msgId
     }
 
-    /** 立即重发一条未确认消息并重置退避计时；只对 SENT / RETRYING 生效。 */
-    fun resendNow(msgId: String) {
-        linkScope.launch {
-            val changed = mutex.withLock {
-                val entry = pending[msgId] ?: return@withLock false
-                if (entry.attempts <= 0) return@withLock false
-                entry.nextRetryAt = clock.elapsed()
-                true
-            }
-            if (changed) signal.trySend(Unit)
-        }
-    }
-
     /** 取消所有协程并关闭 socket；幂等。 */
     fun close() {
         if (!closed.compareAndSet(false, true)) return

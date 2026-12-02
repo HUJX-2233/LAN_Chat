@@ -128,7 +128,6 @@ fun LanChatRoot(
                         Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                     }
                 },
-                onResend = { msgId -> vm.resendNow(msgId) },
             )
         }
 
