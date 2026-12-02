@@ -158,7 +158,7 @@
 | 单测 | **64 个全绿**（M6 当时的数字；D-023~D-030 之后为 86，见 M7） |
 | Release 包 | `app-release.apk` 6.7MB，`apksigner verify` 通过；安装后可正常收发（`send → ack`，对端 `unique=1`） |
 | Release 洁净性 | dex 中搜索「弱网模拟 / 丢包率 / 重复率」全部 absent，Debug 包全部 found；设置面板 `SeekBar` 数量 0 |
-| 演示脚本 | `docs/demo-script.md`：3 分钟主流程 + 加演 + 失败预案 + 三个硬问题口径 |
+| 演示脚本 | `docs/demo-script.md`：3 分钟主流程 + 加演 + 失败预案 + 四个硬问题口径 |
 | 门禁结论 | **G5 代码侧达成**；真机双机演示与三次连跑仍待现场执行（见第 6 节） |
 
 ### M7 · 测试结构补强（G5 之后，2026-12-02）
