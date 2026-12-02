@@ -119,7 +119,7 @@ fun StatusTail(status: MessageStatus, attempts: Int, onBubble: Boolean) {
 
         MessageStatus.SENT -> TailText("已发出 ✓", mutedColor)
 
-        MessageStatus.ACKED -> TailText("已确认 ✓✓", if (onBubble) Color.White else BrandBlue)
+        MessageStatus.ACKED -> TailText("已被确认 ✓✓", if (onBubble) Color.White else BrandBlue)
 
         MessageStatus.RETRYING -> Row(verticalAlignment = Alignment.CenterVertically) {
             TinySpinner(if (onBubble) Color.White else StatusWarn)

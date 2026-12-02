@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.MailOutline
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalTextStyle
@@ -53,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.lanchat.protocol.Protocol
 import com.lanchat.protocol.model.MessageStatus
+import com.lanchat.ui.components.EmptyState
 import com.lanchat.ui.components.OnlineDot
 import com.lanchat.ui.components.PeerAvatar
 import com.lanchat.ui.components.StatusTail
@@ -198,14 +200,29 @@ fun ChatScreen(
             OfflineBanner()
         }
 
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            items(messages, key = { it.msgId }) { message ->
-                MessageRow(message = message, peerName = header.peerName)
+        if (messages.isEmpty()) {
+            // 聊天页空态（test-plan E-03）：没有消息时给一句可操作的提示，不要留一片空白。
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                EmptyState(
+                    icon = Icons.Filled.MailOutline,
+                    title = "还没有消息",
+                    description = if (connected) {
+                        "发一条试试，消息会直接经局域网送到对方设备。"
+                    } else {
+                        "当前未连接，点击上方横幅重新连接后再发消息。"
+                    },
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(messages, key = { it.msgId }) { message ->
+                    MessageRow(message = message, peerName = header.peerName)
+                }
             }
         }
         InputBar(

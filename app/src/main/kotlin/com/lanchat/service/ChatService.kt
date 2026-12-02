@@ -102,12 +102,14 @@ class ChatService : Service() {
     }
 
     /**
-     * 用户从最近任务划掉 App 时默认会连带停掉服务。
-     * 聊天类应用的通话/连接语义要求继续接收，因此这里**不**调用 `stopSelf()`，
-     * 让 `START_STICKY` 在系统回收后重新拉起（D-023）。
+     * 用户从最近任务划掉 App 时，原生 Android 默认**不**停止服务（`stopWithTask` 默认 false），
+     * 但小米/华为/OPPO 等 ROM 会直接杀进程。这里只记日志，不做额外拉起：
+     * Android 12+ 从后台启动前台服务会抛 `ForegroundServiceStartNotAllowedException`，
+     * 强行拉起只会得到一个被系统拒绝的调用。真正可靠的做法是用户重新打开 App 时恢复链路，
+     * 未确认消息由数据库续传（D-023 / D-033）。
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
-        Log.i(TAG, "onTaskRemoved：任务被划掉，服务保持运行以便后台接收")
+        Log.i(TAG, "onTaskRemoved：任务被划掉；能否继续接收取决于 ROM，未确认消息重开 App 后自动补发")
         super.onTaskRemoved(rootIntent)
     }
 

@@ -24,14 +24,27 @@ object BatteryOptimization {
     }
 
     /**
-     * 跳转电池优化设置。优先用系统标准页；失败则退到应用详情页。
-     * 国产 ROM 的"自启动"/"后台运行"权限页各不相同，这里不硬编码各家 Activity，
-     * 统一退到详情页让用户自己找。
+     * 跳转电池优化设置。
+     *
+     * 三级回退，逐级放宽权限要求：
+     * 1. `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` —— 直接弹本应用的豁免对话框，
+     *    **需要 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` 权限**；本项目不申请该权限
+     *    （Google Play 对其有使用限制，课程侧载虽可用，但没必要为一个增强项引入权限），
+     *    因此这一步在真机上会抛 `SecurityException`，属于预期内的快速失败；
+     * 2. `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` —— 打开系统白名单列表页，
+     *    **不需要任何权限**，用户自己在列表里找到本应用；
+     * 3. 应用详情页 —— 少数 ROM 连列表页都没有时兜底。
+     *
+     * 注意：国产 ROM 的"自启动"/"后台运行"权限页各不相同，这里不硬编码各家 Activity。
      */
     fun openSettings(context: Context) {
         val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
             .setData(Uri.parse("package:" + context.packageName))
         if (runCatching { context.startActivity(direct) }.isSuccess) return
+
+        // 不需要权限的列表页：这是本应用在当前权限清单下唯一能稳定到达的入口。
+        val list = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+        if (runCatching { context.startActivity(list) }.isSuccess) return
 
         val appDetails = Intent(
             Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
