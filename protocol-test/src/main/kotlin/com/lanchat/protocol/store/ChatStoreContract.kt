@@ -322,7 +322,65 @@ abstract class ChatStoreContract {
         assertEquals("192.168.1.45", store.conversation(CONV)?.displayName)
     }
 
+    // ------------------------------------------------------------ 会话删除（D-034）
+
+    @Test(timeout = 10_000)
+    fun 删除会话时连带删除全部消息() = runBlocking {
+        val store = store()
+        store.saveIncomingIfAbsent("m-1", CONV, 1, "对方说的", 1_000, 1_000)
+        store.appendOutgoing("m-2", CONV, "我回的", 2_000)
+        assertEquals(2, store.messages(CONV).size)
+
+        store.deleteConversation(CONV)
+
+        assertEquals("会话行必须消失", null, store.conversation(CONV))
+        assertEquals("消息必须随会话级联删除", 0, store.messages(CONV).size)
+        assertTrue("会话列表里不能再出现", store.observeConversations().first().isEmpty())
+        assertEquals("待发队列也必须为空", 0, store.pendingOutgoing(CONV).size)
+    }
+
+    @Test(timeout = 10_000)
+    fun 删除会话不影响其他会话() = runBlocking {
+        val store = store()
+        store.openConversation(OTHER, "B", "127.0.0.2", 50002)
+        store.saveIncomingIfAbsent("m-keep", OTHER, 1, "留下的", 1_000, 1_000)
+        store.saveIncomingIfAbsent("m-drop", CONV, 1, "删掉的", 1_000, 1_000)
+
+        store.deleteConversation(CONV)
+
+        assertEquals("另一个会话必须还在", "B", store.conversation(OTHER)?.peerName)
+        assertEquals("另一个会话的消息不能被连带删除", listOf("m-keep"), store.messages(OTHER).map { it.msgId })
+    }
+
+    @Test(timeout = 10_000)
+    fun 删除不存在的会话是空操作() = runBlocking {
+        val store = store()
+        store.saveIncomingIfAbsent("m-1", CONV, 1, "保留", 1_000, 1_000)
+
+        // UI 重复点击删除会走到这里：不能抛异常，也不能误伤其他数据。
+        store.deleteConversation("conv-does-not-exist")
+
+        assertEquals("原会话不受影响", 1, store.messages(CONV).size)
+    }
+
+    @Test(timeout = 10_000)
+    fun 删除后重建同名会话消息从零开始() = runBlocking {
+        val store = store()
+        store.appendOutgoing("m-old", CONV, "旧消息", 1_000)
+        store.deleteConversation(CONV)
+
+        store.openConversation(CONV, "A", "127.0.0.1", 50001)
+        val fresh = store.appendOutgoing("m-new", CONV, "新消息", 2_000)
+
+        assertEquals("重建的会话不得继承旧消息", listOf("m-new"), store.messages(CONV).map { it.msgId })
+        assertEquals("序号重新从 1 开始", 1L, fresh.seq)
+        assertEquals("显示序号同样重新从 1 开始", 1L, fresh.localOrder)
+    }
+
     companion object {
         const val CONV = "conv-contract"
+
+        /** 第二个会话的 id：验证删除只作用于目标会话。 */
+        const val OTHER = "conv-other"
     }
 }

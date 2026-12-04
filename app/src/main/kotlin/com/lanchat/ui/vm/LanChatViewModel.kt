@@ -9,7 +9,6 @@ import com.lanchat.link.EngineStatus
 import com.lanchat.protocol.model.ChatMessage
 import com.lanchat.protocol.model.Conversation
 import com.lanchat.protocol.model.MessageOrder
-import com.lanchat.service.ChatService
 import com.lanchat.ui.model.ConversationUi
 import com.lanchat.ui.model.MessageUi
 import com.lanchat.ui.util.TimeFormat
@@ -130,23 +129,19 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
     fun ensureConnected(convId: String) {
         viewModelScope.launch {
             controller.ensureConnected(convId)
-            if (controller.activeConvId.value == convId) ChatService.start(getApplication())
         }
     }
 
-    /** 冷启动恢复上次链路；恢复成功则同步拉起前台服务。 */
+    /** 冷启动恢复上次链路。 */
     fun restoreLastConnection() {
         viewModelScope.launch {
-            val restored = controller.restoreLastConnection()
-            if (restored?.isSuccess == true) ChatService.start(getApplication())
+            controller.restoreLastConnection()
         }
     }
 
     fun connect(host: String, port: Int, onResult: (Result<String>) -> Unit) {
         viewModelScope.launch {
             val result = controller.connect(host, port)
-            // 链路建立后立刻转前台服务：熄屏/切后台时进程不被回收（M4 / G3）。
-            if (result.isSuccess) ChatService.start(getApplication())
             onResult(result)
         }
     }
@@ -171,23 +166,31 @@ class LanChatViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    /**
+     * 删除会话（含全部消息）。被删会话正在连接时同时断开链路（D-034）。
+     */
+    fun deleteConversation(convId: String) {
+        viewModelScope.launch {
+            runCatching {
+                controller.deleteConversation(convId)
+                // 被删的正是当前聊天页：清空选中会话与上翻状态，避免返回前还渲染已删除的历史。
+                if (selectedConv.value == convId) {
+                    selectedConv.value = null
+                    olderLoaded.value = emptyList()
+                    earliestCursor.value = null
+                    _hasMore.value = false
+                }
+            }
+        }
+    }
+
     fun clearError() {
         controller.clearError()
     }
 
-    /**
-     * App 回到前台时确保前台服务在跑。
-     * 后台保活可能因系统限制、用户清理、或 Android 12+ 的后台启动限制而失效，
-     * 回到前台是唯一能可靠重启它的时机（D-023）。
-     */
-    fun ensureServiceRunning() {
-        if (controller.activeConvId.value != null) ChatService.start(getApplication())
-    }
-
-    /** 主动断开当前链路并停止前台服务（R-404：此前只能去系统设置强停）。 */
+    /** 主动断开当前链路。 */
     fun disconnect() {
         controller.disconnect()
-        ChatService.stop(getApplication())
     }
 
     fun conversation(convId: String): Flow<Conversation?> =

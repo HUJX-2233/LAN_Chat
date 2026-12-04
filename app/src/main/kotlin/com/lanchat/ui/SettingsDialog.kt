@@ -36,7 +36,6 @@ import com.lanchat.BuildConfig
 import com.lanchat.data.Prefs
 import com.lanchat.ui.components.WarnText
 import com.lanchat.ui.theme.TextMuted
-import com.lanchat.util.BatteryOptimization
 import com.lanchat.util.Endpoint
 
 /**
@@ -58,10 +57,6 @@ fun SettingsDialog(
     var error by remember { mutableStateOf<String?>(null) }
 
     val context = LocalContext.current
-    // 未加入电池优化白名单时提示用户手动放行：国产 ROM 的前台服务也会被杀。
-    val needsBatteryHint = remember {
-        !BatteryOptimization.isIgnoringBatteryOptimizations(context)
-    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -123,26 +118,9 @@ fun SettingsDialog(
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                     )
                     Text(
-                        "断开后常驻通知消失，消息保留在本地，可随时重新连接。",
+                        "断开后当前会话不再收发，消息保留在本地，可随时重新连接。",
                         fontSize = 10.sp,
                         color = TextMuted,
-                    )
-                }
-
-                // 电池优化提示：国产 ROM 有额外电池管控，前台服务也会被杀。
-                if (needsBatteryHint) {
-                    Spacer(Modifier.height(12.dp))
-                    Text("允许后台运行", fontSize = 11.sp, color = TextMuted)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "关闭电池优化，否则退到后台或息屏后可能收不到消息。点此去设置。",
-                        fontSize = 10.sp,
-                        color = WarnText,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { BatteryOptimization.openSettings(context) }
-                            .padding(vertical = 6.dp),
                     )
                 }
 

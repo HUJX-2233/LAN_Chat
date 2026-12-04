@@ -36,6 +36,15 @@ class MemoryChatStore : ChatStore {
             conv
         }
 
+    override suspend fun deleteConversation(convId: String) {
+        mutex.withLock {
+            // 与 Room 的外键 CASCADE 对齐：会话行与它名下所有消息一起消失。
+            conversations.remove(convId)
+            messages.values.filter { it.convId == convId }.forEach { messages.remove(it.msgId) }
+            bump()
+        }
+    }
+
     override suspend fun conversation(convId: String): Conversation? = mutex.withLock { conversations[convId] }
 
     override suspend fun renameConversation(convId: String, alias: String?) {

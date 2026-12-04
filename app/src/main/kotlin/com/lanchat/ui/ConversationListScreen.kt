@@ -54,6 +54,7 @@ import com.lanchat.ui.model.ConversationUi
 import com.lanchat.ui.theme.BrandBlue
 import com.lanchat.ui.theme.HairLine
 import com.lanchat.ui.theme.ScreenBg
+import com.lanchat.ui.theme.StatusBad
 import com.lanchat.ui.theme.SurfaceWhite
 import com.lanchat.ui.theme.TextMuted
 import com.lanchat.ui.theme.TextPrimary
@@ -63,26 +64,28 @@ import com.lanchat.ui.theme.TextSecondary
  * 会话列表（UI 原型第 1、5 屏）：本机地址卡片 + 会话行 + 空态 + 新建按钮。
  * 未读数按 P2 不做（plan.md §2），避免超范围。
  *
- * @param notificationDenied 通知权限被拒：提示"后台保活仍生效，但通知栏看不到"，不阻塞使用（D-05）。
- * @param onNotificationSettings 点降级提示跳系统通知设置（R-402）。
- * @param onRename 长按会话行改名。
+ * @param onRename 长按会话行 → 修改名称。
+ * @param onDelete 长按会话行 → 删除会话（含全部消息，二次确认）。
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ConversationListScreen(
     conversations: List<ConversationUi>,
     localAddress: String,
-    notificationDenied: Boolean = false,
-    onNotificationSettings: () -> Unit = {},
     onOpen: (String) -> Unit,
     onNewConversation: () -> Unit,
     onSettings: () -> Unit,
     onRename: (String, String) -> Unit = { _, _ -> },
+    onDelete: (String) -> Unit = {},
 ) {
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
+    // 长按打开的操作菜单；null 表示没有打开。
+    var actionTarget by remember { mutableStateOf<ConversationUi?>(null) }
     // 正在改名的会话；null 表示没有打开改名对话框。
     var renaming by remember { mutableStateOf<ConversationUi?>(null) }
+    // 等待二次确认删除的会话。
+    var deleting by remember { mutableStateOf<ConversationUi?>(null) }
     Box(Modifier.fillMaxSize().background(ScreenBg)) {
         Column(Modifier.fillMaxSize()) {
             Row(
@@ -108,10 +111,6 @@ fun ConversationListScreen(
                 },
             )
 
-            if (notificationDenied) {
-                NotificationDeniedHint(onClick = onNotificationSettings)
-            }
-
             if (conversations.isEmpty()) {
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     EmptyState(
@@ -126,7 +125,7 @@ fun ConversationListScreen(
                         ConversationRow(
                             conversation = conversation,
                             onClick = { onOpen(conversation.id) },
-                            onLongClick = { renaming = conversation },
+                            onLongClick = { actionTarget = conversation },
                         )
                     }
                 }
@@ -147,7 +146,22 @@ fun ConversationListScreen(
         }
     }
 
-    // 长按会话行打开改名对话框。
+    // 长按会话行打开操作菜单：改名 / 删除。
+    actionTarget?.let { target ->
+        ConversationActionsDialog(
+            target = target,
+            onRename = {
+                actionTarget = null
+                renaming = target
+            },
+            onDelete = {
+                actionTarget = null
+                deleting = target
+            },
+            onDismiss = { actionTarget = null },
+        )
+    }
+
     renaming?.let { target ->
         RenameDialog(
             current = target,
@@ -155,6 +169,66 @@ fun ConversationListScreen(
             onDismiss = { renaming = null },
         )
     }
+
+    // 删除不可撤销：必须二次确认，且文案写明"消息一并删除"。
+    deleting?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("删除会话", fontSize = 16.sp) },
+            text = {
+                Text(
+                    "将删除与「" + target.name + "」的会话及全部聊天记录，此操作不可撤销。",
+                    fontSize = 13.sp,
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    onDelete(target.id)
+                    deleting = null
+                }) { Text("删除", color = StatusBad) }
+            },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("取消") } },
+        )
+    }
+}
+
+/** 长按会话行的操作菜单：改名 / 删除。 */
+@Composable
+private fun ConversationActionsDialog(
+    target: ConversationUi,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(target.name, fontSize = 15.sp) },
+        text = {
+            Column {
+                Text(
+                    "修改会话名称",
+                    fontSize = 14.sp,
+                    color = TextPrimary,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRename)
+                        .padding(vertical = 12.dp),
+                )
+                Text(
+                    "删除会话",
+                    fontSize = 14.sp,
+                    color = StatusBad,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onDelete)
+                        .padding(vertical = 12.dp),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
 }
 
 @Composable
@@ -187,30 +261,6 @@ private fun LocalAddressCard(localAddress: String, onCopy: () -> Unit) {
             color = BrandBlue,
             modifier = Modifier.clickable(onClick = onCopy).padding(horizontal = 4.dp, vertical = 2.dp),
         )
-    }
-}
-
-@Composable
-private fun NotificationDeniedHint(onClick: () -> Unit) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 12.dp)
-            .clip(RoundedCornerShape(11.dp))
-            .background(WarnSurface)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text("⚠", fontSize = 11.sp, color = WarnText)
-        Spacer(Modifier.size(6.dp))
-        Text(
-            "通知权限未开启：后台连接仍会保持，点此去开启",
-            fontSize = 10.5.sp,
-            color = WarnText,
-            modifier = Modifier.weight(1f),
-        )
-        Text("去设置", fontSize = 10.5.sp, color = BrandBlue, fontWeight = FontWeight.SemiBold)
     }
 }
 

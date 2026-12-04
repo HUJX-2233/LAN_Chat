@@ -233,6 +233,27 @@ class ChatController(
         store.renameConversation(convId, alias)
     }
 
+    /**
+     * 删除会话及其全部消息，返回被删的是否为当前活动链路（调用方据此决定是否清空聊天页）。
+     *
+     * 顺序不能反（D-034）：
+     * 1. **先断开链路**——PeerLink 的重传定时器还在跑，晚一步断开就会把已删除的消息
+     *    继续以 DATA 帧发给对端，对端聊天页会凭空冒出消息；
+     * 2. 若被删的是"上次对端"，清掉 `peerHost/peerPort`——否则下次冷启动
+     *    `restoreLastConnection()` 会把会话原样建回来，用户看到"删了又回来"。
+     */
+    suspend fun deleteConversation(convId: String): Boolean = connectMutex.withLock {
+        val conversation = store.conversation(convId)
+        val deletingActive = _activeConvId.value == convId
+        if (deletingActive) disconnectLocked()
+        store.deleteConversation(convId)
+        // 清"上次对端"必须按地址比对：删历史会话时，它也可能正是下次冷启动的自动重连目标。
+        if (conversation != null && Prefs.conversationId(conversation.peerIp, conversation.peerPort) == convId) {
+            prefs.clearLastPeer()
+        }
+        deletingActive
+    }
+
     fun clearError() {
         if (_status.value is EngineStatus.Error) {
             _status.value = if (link != null) EngineStatus.Connected else EngineStatus.Idle

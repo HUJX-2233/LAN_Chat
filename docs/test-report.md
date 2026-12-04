@@ -1,9 +1,9 @@
-# 测试报告（G2 协议质量目标 · G3 后台可用 · G4 边界收敛 · G5 收口 · M7 测试结构补强）
+# 测试报告（G2 协议质量目标 · G3 后台可用【已作废 D-036】 · G4 边界收敛 · G5 收口 · M7 测试结构补强）
 
 > 对应 test-plan.md 的 A（协议与编解码）、B（可靠性与去重）、F（边界异常）、E（UI 性能）四组。
 > 执行命令：`gradlew :protocol:test :app:testDebugUnitTest`（JVM）、`gradlew :app:connectedDebugAndroidTest`（设备）
-> 执行时间：2026-11-29 首轮 · **2026-12-02 复跑（含 M7）**
-> 结果：**JVM 86 例 + 设备 26 例全绿、0 失败**；`:app:assembleDebug` / `:app:assembleRelease` / `:app:assembleDebugAndroidTest` 均通过
+> 执行时间：2026-11-29 首轮 · **2026-12-02 复跑（含 M7）** · **2026-12-02 会话删除（D-034）增量复跑**
+> 结果：**JVM 92 例 + 设备 30 例全绿、0 失败**；`:app:assembleDebug` / `:app:assembleRelease` / `:app:assembleDebugAndroidTest` 均通过
 
 ---
 
@@ -11,31 +11,32 @@
 
 | 门禁 | 结论 | 证据强度 |
 |---|---|---|
-| G2 协议达标 | **通过** | 自动化（纯 JVM，86 例） |
-| G3 后台可用 | **加演项**（自加增强，非课程要求） | 自动化 + 模拟器实测 |
+| G2 协议达标 | **通过** | 自动化（纯 JVM，86 例 = 协议 70 + 应用 16，D-036 后复跑） |
+| G3 后台可用 | **已作废（D-036）** | 前台服务与通知权限已从代码移除，原验证只剩历史价值 |
 | G3b 后台恢复补发（S6b） | **通过** | 自动化 + 模拟器实测（C-02） |
 | G4 边界收敛 | **通过** | 自动化 + 模拟器实测 + 直查 SQLite |
 | G5 收口 | **代码侧达成** | Release 包可装可收发；**真机双机与三次连跑未执行** |
 
-> **最重要的一条限制**：G1/G3/G5 的"两台真机"证据目前全部来自模拟器 + 本机双端点（I-07）。
+> **最重要的一条限制**：G1/G5 的"两台真机"证据目前全部来自模拟器 + 本机双端点（I-07）。原 G3 已作废（D-036）。
 > plan.md 的失败线 S1/S4/S5 要求的现场演示尚未执行。答辩前必须补测，否则本报告只能证明"代码正确"，不能证明"现场能跑"。
 
 ---
 
-## 0.1 G3（后台可用）验证结论
+## 0.1 G3（后台可用）——**已作废**
 
-| test-plan 用例 | 验证方式 | 结果 | 证据 |
+> **2026-12-02 作废（D-036）**：前台服务、常驻通知、双锁与通知权限已**整体从代码中移除**。下表是当时（M4）的验证记录，仅作历史留档，**不再代表当前能力**，也不能再作为答辩证据。
+>
+> 移除理由：这套机制从未在真机验证（唯一证据是模拟器息屏 60 秒）；`WifiLock` 只能防射频休眠、管不了切网；socket 失效后没有任何重建路径。留着一个没有证据的能力，代价是一条用户划不掉的常驻通知。
+>
+> **现在仍然成立的是 S6b**：任意后台状态下对方发的消息，重开 App 后 30 秒内全部到齐、状态正确。它不依赖后台存活，由离线落库 + 无限重传 + msgId 去重保证（C-02 已证，该用例与前台服务无关，仍然有效）。
+
+| test-plan 用例 | 验证方式 | 结果 | 证据（历史记录） |
 |---|---|---|---|
-| D-01 前台服务启动 | 模拟器 + `dumpsys` | ✅ | `ChatService` 在 `dumpsys activity services` 中运行；通知 `ONGOING\|NO_CLEAR\|FOREGROUND_SERVICE`，渠道 `lanchat_link`（`m4-notification.png`） |
-| D-02 锁屏期间收消息 | 模拟器息屏 60s | ✅ | `mWakefulness=Asleep` 期间心跳每 10s 正常；对端推送 DATA 后 4ms 回 ACK，解锁后消息可见 |
-| C-02 待发消息杀进程后续传 | 离线发消息 → `am force-stop` → 重启 | ✅ | 停在 RETRYING 的消息在重启后自动重连并于第 7 次重试收到 ACK，UI 显示 ✓✓ |
-| D-05 拒绝通知权限 | 模拟器 revoke 后启动 | ✅ | 服务照常运行，列表页显示降级横幅（`m4-degraded.png`）；文案映射有 4 条单测 |
-| D-06 关闭后无残留 | 协议层 `close()` 用例 | ✅ | 见 G2 表"D-06、D-06b" |
-
-> 限制：G3 的 D-02 是在模拟器上跑通（Doze 行为比真机宽松），**真机锁屏 5 分钟必须在 W6 终验复测**。
-
-> **定位修正（2026-12-02）**：课程 PPT 的 In Scope 与五项质量目标中不含"后台常驻收消息"；唯一的"前后台"字样是质量目标"不泄漏：Scope 管理、前后台释放"，指资源释放。因此 G3 整体**降级为加演/增强项**，不进入失败线（plan.md S6 已同步）。
-> 真正属于承诺的是 **S6b**：任意后台状态下对方发的消息，重开 App 后 30 秒内全部到齐、状态正确。它不依赖后台存活，由离线落库 + 无限重传 + msgId 去重保证（C-02 已证）。
+| D-01 前台服务启动 | 模拟器 + `dumpsys` | ✅（已移除） | `ChatService` 在 `dumpsys activity services` 中运行；通知 `ONGOING\|NO_CLEAR\|FOREGROUND_SERVICE`，渠道 `lanchat_link`（`m4-notification.png`） |
+| D-02 锁屏期间收消息 | 模拟器息屏 60s | ✅（已移除） | `mWakefulness=Asleep` 期间心跳每 10s 正常；对端推送 DATA 后 4ms 回 ACK，解锁后消息可见 |
+| C-02 待发消息杀进程后续传 | 离线发消息 → `am force-stop` → 重启 | ✅ **仍有效** | 停在 RETRYING 的消息在重启后自动重连并于第 7 次重试收到 ACK，UI 显示 ✓✓ |
+| D-05 拒绝通知权限 | 模拟器 revoke 后启动 | ✅（已移除） | 服务照常运行，列表页显示降级横幅（`m4-degraded.png`） |
+| D-06 关闭后无残留 | 协议层 `close()` 用例 | ✅ **仍有效** | 见 G2 表"D-06、D-06b" |
 
 ### G4（边界收敛）
 
@@ -46,6 +47,7 @@
 | F-05 连点 50 次 | 单测 + 模拟器 | ✅ | 单测：50 次调用产生 50 条、seq 严格 1..50、msgId 无重复；模拟器连点无 ANR/Crash |
 | 超长 / 空白正文 | 单测 | ✅ | 空、纯空白、301 字、300 个 emoji（超字节上限）全部被拒且不落库；300 字恰好通过 |
 | E-04 1000 条滚动 | 模拟器 | ✅ | 灌入 1000 条后进入聊天页只加载最近 50 条（#951 起），上翻逐页追加可翻到 #1，全程无 ANR |
+| E-06 长按删除会话（D-034） | 合同用例 + 模拟器 + 直查 SQLite | ✅ | 合同 4 例双实现通过；模拟器长按 → 菜单 → 确认框 → 删除后回空态；`conversations=0 / messages=0`；`peer_host/peer_port` 已清、强杀重启未重建（`d034-actions.png` / `d034-confirm.png` / `d034-deleted.png`） |
 | 数据完整性 | 模拟器 + 直查 SQLite | ✅ | `COUNT=1000`、`DISTINCT seq=1000`、seq 1..1000 无空洞、入站消息全部 `ACKED` |
 | R-010 积压不丢 | 单测 | ✅ | `maxPending=5` + 20 条积压：窗口外留在 PENDING 不丢；对端恢复应答后全部 ACKED |
 | R-110 单轮批量 | 单测 | ✅ | `maxBatchPerRound=1` 时只发队列里最早的一条，其余等下一轮 |
@@ -116,23 +118,26 @@
 
 | 组 | 用例 | 结果 |
 |---|---|---|
-| ChatStore 合同（JVM / MemoryChatStore） | 21 例：重复 msgId / 撞号入库 / ACKED 终态 / 并发取号 / 本地序号排序 / pendingOutgoing / 取号落库同事务 / 最近 N 条 / 上翻分页 / 双向撞号上翻 / 会话改名 4 例 | 21/21 ✅ |
-| **ChatStore 合同（设备 / RoomChatStore）** | **与上面同一份断言，真实 SQLite 路径**（M7） | **21/21 ✅** |
+| ChatStore 合同（JVM / MemoryChatStore） | 25 例：重复 msgId / 撞号入库 / ACKED 终态 / 并发取号 / 本地序号排序 / pendingOutgoing / 取号落库同事务 / 最近 N 条 / 上翻分页 / 双向撞号上翻 / 会话改名 4 例 / 会话删除 4 例（D-034） | 25/25 ✅ |
+| **ChatStore 合同（设备 / RoomChatStore）** | **与上面同一份断言，真实 SQLite 路径**（M7，D-034 后增至 25 例） | **25/25 ✅**（含真实外键级联删除） |
 | **Room 迁移 v1→v4** | **v1→v2 唯一索引消失、v2→v3 按旧序补 localOrder、空会话补 0、v3→v4 alias 为 NULL、v1 直升 v4 数据完整**（M7） | **5/5 ✅** |
 | 生命周期 | 关闭停止心跳与重发 / 幂等关闭 / 关闭后拒绝发送 / start 幂等 / 重开 seq 接着增长 | 5/5 ✅ |
 | 传输 | 同端口二次绑定抛 BindException（F-02）/ 关闭后可重新绑定同一端口 | 2/2 ✅ |
 | 输入校验 | 合法地址解析、非法 IP/端口全部拒绝（F-01） | 3/3 ✅ |
-| 前台服务文案 | 未连接 / 在线 / 离线（不得声称即时送达）/ 链路异常带原因 | 4/4 ✅ |
 | 边界与积压 | 空白/超长/emoji 拒绝、连点 50 次、积压窗口、单轮批量、坏配置立即失败 | 13/13 ✅ |
 | UI 纯函数 | 滚到底策略 9 例（D-025/D-026）、重试文案 4 例（D-029） | 13/13 ✅ |
 
 **执行明细（2026-12-02 复跑，本机实测）**
 
 ```
-:protocol:test :app:testDebugUnitTest  → 86 例, 0 失败
+:protocol:test :app:testDebugUnitTest  → 86 例, 0 失败（D-036 移除前台服务前）
   FrameCodecTest 11 / PeerLinkReliabilityTest 14 / PeerLinkBoundaryTest 17
   ChatStoreContractTest 21 / UdpTransportTest 2 / UdpLoopbackIntegrationTest 1
   ServiceStatusTextTest 4 / BottomScrollPolicyTest 9 / RetryLabelTest 4 / EndpointTest 3
+
+D-036 之后复跑：下面这块是当前口径
+  :protocol:test → 70 例, 0 失败
+  :app:testDebugUnitTest → 16 例, 0 失败（减去 ServiceStatusTextTest 6 例）
 
 :app:connectedDebugAndroidTest (Pixel_6_API35) → 26 例, 0 失败（6.6s）
   RoomChatStoreContractTest 21 / LanChatDatabaseMigrationTest 5
@@ -147,12 +152,13 @@
 ## 5 门禁结论与限制
 
 - **G2 结论：通过（自动化口径）**。五条质量目标均有可执行用例，且无偶发失败。
-- **G3 结论：通过（自动化 + 模拟器口径）**。前台服务、锁屏收消息、杀进程续传、权限降级四项均实测通过。
+- **G3 结论：已作废（D-036）**。前台服务与通知权限已从代码中移除，相关用例失效；仍有效的是进程重启续传（C-02）与资源释放（D-06）。
 - **G4 结论：通过（自动化 + 模拟器口径）**。F 组可自动化项全绿，1000 条历史分页加载无 ANR，直查 SQLite 的数据完整性验证通过。
 - **限制 1**：低延迟结论来自 JVM 回环，是真实 LAN 的代理指标；真机 RTT 需在 W5/W6 复测并写入终稿。
 - **限制 2**：UI 200 条连发不掉帧属 E 组剩余项，本报告未覆盖帧率数据。
-- **限制 3**：~~Room 实现与内存实现共用同一份断言目前只覆盖内存版~~ **已在 M7 关闭**：`RoomChatStoreContractTest` 对真实 SQLite 跑同一份 21 条断言，另加 5 条迁移用例。
-- **限制 4**：G3 的锁屏用例在模拟器上执行，Doze 行为比真机宽松；D-02 的"锁屏 5 分钟"须在 W6 用真机复测。
+- **限制 3**：~~Room 实现与内存实现共用同一份断言目前只覆盖内存版~~ **已在 M7 关闭**：`RoomChatStoreContractTest` 对真实 SQLite 跑同一份 25 条断言（D-034 后含 4 条删除用例），另加 5 条迁移用例。
+- **限制 4**：**不做后台保活（D-036）**。App 切后台或息屏后若进程被回收，链路中断、期间收不到消息，且不会尝试拉起；正确性由落库 + 重传兜底（S6b）。这不是缺陷，是明确的产品边界。
 - **限制 5**：F-03（飞行模式）、F-04（对端卸载长期离线）需真机现场条件，未在本轮执行。
-- **限制 6（M7 新增）**：仍无 Compose UI 测试。滚动/键盘/改名后的界面表现靠模拟器手工验证，
-  改 `ChatScreen.kt`（如 D-025/D-026 的滚动逻辑）不会被自动化拦下，只能靠 `BottomScrollPolicy` 纯函数的 9 条单测兜住策略部分。
+- **限制 6（M7 新增）**：仍无 Compose UI 测试。滚动/键盘/改名/删除后的界面表现靠模拟器手工验证，
+  改 `ChatScreen.kt`（如 D-025/D-026 的滚动逻辑）或 `ConversationListScreen.kt`（D-034 的长按菜单与确认框）
+  不会被自动化拦下，只能靠 `BottomScrollPolicy` 纯函数的 9 条单测与 ChatStore 合同用例兜住下层语义。

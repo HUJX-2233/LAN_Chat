@@ -41,6 +41,12 @@ class RoomChatStore(private val db: LanChatDatabase) : ChatStore {
         convDao.updateAlias(convId, alias?.trim()?.takeIf { it.isNotEmpty() })
     }
 
+    override suspend fun deleteConversation(convId: String) {
+        // 消息由 messages 表的外键 ON DELETE CASCADE 一并删除（Room 默认开启 foreign_keys）。
+        // 删除不存在的会话是空操作，UI 重复点击删除不会抛异常。
+        db.withTransaction { convDao.delete(convId) }
+    }
+
     override suspend fun conversation(convId: String): Conversation? = convDao.find(convId)?.toModel()
 
     override fun observeConversations(): Flow<List<Conversation>> =

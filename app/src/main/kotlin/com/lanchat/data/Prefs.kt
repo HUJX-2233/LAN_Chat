@@ -36,6 +36,18 @@ class Prefs(context: Context) {
         set(value) = sp.edit().putString(KEY_PEER_NAME, value).apply()
 
     /**
+     * 清除"上次对端"记录。删除会话时必须调用：否则下次冷启动 `restoreLastConnection()`
+     * 会按旧地址把刚删掉的会话原样建回来。
+     */
+    fun clearLastPeer() {
+        sp.edit()
+            .remove(KEY_PEER_HOST)
+            .remove(KEY_PEER_PORT)
+            .remove(KEY_PEER_NAME)
+            .apply()
+    }
+
+    /**
      * 调试用弱网丢包率（0..100）。仅在 Debug 包生效（BuildConfig.FAULT_INJECTION），
      * Release 包里读写这个值也不会真的注入丢包。
      */

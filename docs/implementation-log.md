@@ -315,6 +315,60 @@
 - **文档同步**：plan.md 成功标准（S6 加注、新增 S6b）、design.md D7（补边界表）、test-report.md G3 定位、demo-script.md 3.4/3.5 与失败预案。
 - **不做的理由**：收口期改动连接生命周期有回归风险；课程不要求；演示只涉及两台手机静置几分钟，触发 socket 失效的概率低。**若真机实测出现"通知还在、诊断面板入站计数恒为 0"，才回头做网络自愈。**
 
+### D-034 · 会话删除（2026-12-02）
+- **现象**：会话列表长按只能改名，没有任何删除入口；`ConversationDao.delete(id)` 从 v1 起就存在但全仓零调用。用户建错地址、或想清掉历史会话时只能重装 App。
+- **改动**：
+  1. `ChatStore` 新增 `deleteConversation(convId)`，Room 走 `db.withTransaction { convDao.delete(id) }`（`messages` 的外键 `ON DELETE CASCADE` 一并删消息），`MemoryChatStore` 同步实现；
+  2. `ChatController.deleteConversation` 返回"被删的是否为当前活动链路"，**先断开再删除**，并在命中上次对端时调 `Prefs.clearLastPeer()`；
+  3. `LanChatViewModel` 在活动会话被删时停前台服务，并清空聊天页的选中会话与上翻状态；
+  4. 列表长按改为操作菜单（改名 / 删除），删除走二次确认对话框，文案写明"全部聊天记录、不可撤销"。
+- **为什么必须先断开**：`PeerLink` 的重传定时器与内存队列仍在持有该会话的未确认消息，晚一步断开就会把已删消息继续发给对端，对端聊天页会凭空冒出消息。
+- **为什么要清 `prefs.peerHost/peerPort`**：`restoreLastConnection()` 在冷启动和前台服务重启时都会按这两个值重连并 `openConversation`，不清就会"删了又回来"。
+- **回归**：`ChatStoreContract` 新增 4 例（级联删消息、不影响其他会话、删不存在为空操作、重建后序号从 1 开始）。
+  - JVM：`:protocol:test` 70 例 + `:app:testDebugUnitTest` 22 例 = **92 例全绿**；
+  - 设备：`:app:connectedDebugAndroidTest` **30 例全绿**（25 合同 + 5 迁移），真实 SQLite 上外键级联与事务成立；
+  - 模拟器手工验证：长按 → 菜单（修改名称 / 删除）→ 确认框文案含"全部聊天记录、不可撤销" → 删除后列表回空态，直查 `conversations=0 messages=0`；强杀重启后未被 `restoreLastConnection` 重建；
+  - 活动会话删除：删除前 `dumpsys` 有 1 个 `ChatService`，删除后为 0，通知一并消失。
+- **踩坑记录**：最初写成"先查会话再删、然后判断是否清 prefs"，读了一次已删除的 `conversation`；改为删除**前**取地址再比对，逻辑才成立。
+- **截图**：`docs/screens/d034-actions.png`（操作菜单）、`d034-confirm.png`（二次确认）、`d034-deleted.png`（回空态）。
+
+### D-035 · 断网时通知把本机问题说成「对方离线」（2026-12-02，**已随 D-036 一并作废**）
+> 本条目描述的是前台服务通知的文案修正。前台服务已在 D-036 中整体删除，此处的 `ServiceStatusText`、`lanAvailable`、`ChatService` 网络回调**均不复存在**。保留记录仅为追溯当时的判断过程。
+
+- **现象**：手机切到蜂窝网、状态栏已无 Wi-Fi 图标时，常驻通知仍显示"对方离线，消息将在其上线后自动补发"。本机压根不在局域网里，不存在可用的 UDP 链路，这句话把自己的断网归因给了对端。
+- **根因**：`ServiceStatusText` 只有链路三态（Error / 无会话 / 在线 / 离线），没有"本机网络是否还在局域网"这一维；`ChatService` 也从未读过本机网络状态，全仓无 `registerNetworkCallback`。
+- **修复**：
+  1. `ServiceStatusText.of` 增加 `lanAvailable` 参数，**断网文案优先级高于 online 标志**——online 是 30 秒心跳超时才会翻转的滞后量，而断网是即时事实；
+  2. `ChatService` 用 `ConnectivityManager.registerNetworkCallback`（Wi-Fi / 以太网）监听，把 `lanAvailable` 并入 `observeState` 的 `combine`，网络变化立刻刷新通知；
+  3. `hasLanTransport()` 不看 `activeNetwork` 单点结果：开 VPN 时活动网络是 VPN，Wi-Fi 明明连着也会被误判成断网。改为以 callback 维护的局域网网络集合为准，`activeNetwork` 只用于补初值。
+- **边界（重要）**：这个 callback **只播报状态，不重建链路**。D-033 明确不加入站看门狗；socket 因切网失效后唯一的恢复路径仍是重开 App 的 `restoreLastConnection()`。注册失败（部分 ROM 缺权限）只少一条状态播报，不影响服务运行。
+- **回归**：`ServiceStatusTextTest` 由 4 条增至 6 条，新增两条负向断言——断网时不得出现"对方离线"、断网优先级必须高于 `online=true`。`:app:testDebugUnitTest` 22 例全绿。
+- **未验证**：真机上"切蜂窝网 → 通知文案翻转"需现场确认；本次只保证纯函数语义与编译通过。
+
+### D-036 · 移除前台服务与常驻通知（2026-12-02）
+- **触发**：连续追问后确认——"后台保活"在本项目里**没有任何一条站得住的证据**。
+- **证据复核**：
+  1. 唯一一次"后台能收"的验证是**模拟器息屏 60 秒**（`test-report.md` 原 D-02），真机锁屏 5 分钟从未执行，`test-report.md` 限制 4 已自认"Doze 行为比真机宽松"；
+  2. 真机双机证据至今缺失（`test-report.md:65`：无第二台真机）；
+  3. 全仓无 `NetworkCallback` / 无 socket 重建路径。"后台还活着但收不到"是设计上无法自愈的状态，通知却仍在显示；
+  4. `WifiLock(WIFI_MODE_FULL_HIGH_PERF)` 只防射频休眠，管不了系统自动切蜂窝网、管不了厂商省电策略、管不了用户关 Wi-Fi。
+- **决策**：**整体移除**，不保留任何保活机制。
+  - 删除 `service/ChatService.kt`、`service/ServiceStatusText.kt`、`ServiceStatusTextTest.kt`、`util/BatteryOptimization.kt`；
+  - 清单移除 `WAKE_LOCK`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_CONNECTED_DEVICE`、`CHANGE_NETWORK_STATE`、`POST_NOTIFICATIONS`（均已确认无其他代码引用）；
+  - `MainActivity` 删除通知权限申请与 `onResume` 重算；`AppNav` 删除 `LifecycleResumeEffect` 的保活唤起；`ConversationListScreen` 删除通知降级横幅；`SettingsDialog` 删除电池白名单引导。
+- **为什么这不是"退步"**：链路本来就跑在 `AppGraph.appScope`（进程级），跟前台服务无关；收发与"不丢"承诺由落库 + 无限重传 + msgId 去重保证（S6b），与进程是否存活无关。因此**没有任何一条承诺因为这次删除而降级**，只是把一个无证据的能力换成一个诚实的产品边界。
+- **代价（如实记录）**：切后台 / 息屏 / 进程被回收后链路由系统回收，期间收不到消息，且不尝试拉起。这是明确边界，不是缺陷。
+- **口径变更**：
+  - `plan.md` S6 标为不做，后台能力段落改写；
+  - `design.md` D7 改为"已移除"，边界表重写；
+  - `development.md` 删 `service/` 目录、W4 目标与风险行改写；
+  - `test-plan.md` D 组重写（删 D-01/D-02/D-05，新增 D-07 进程回收后补发）、G-01/G-02 标作废；
+  - `test-report.md` G3 整节**标注作废**，仅留历史证据，明确不可再作答辩证据；限制 4 改写；
+  - `demo-script.md` 3.4 由"锁屏演示"改为"不要演示 + 被问时的答法"，前置条件与失败预案同步清理；
+  - `android-defense-handbook.md` 2.5 整节由"为什么需要前台服务"改写为"为什么不用前台服务"，另清理架构图、作用域表、权限表、速查问答、自检清单中的残留。
+- **回归**：`:app:assembleDebug` 通过；`:app:testDebugUnitTest` **16 例全绿**（原 22 例，减去已删除的 `ServiceStatusTextTest` 6 例）；`:protocol:test` 70 例不受影响。
+- **未做**：`CHANGE_WIFI_STATE` 与 `ACCESS_WIFI_STATE` 权限保留（`NetworkInfo` 与 WifiManager 读取仍可能用到），未在本轮清理。
+
 
 
 

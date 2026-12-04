@@ -23,6 +23,14 @@ interface ChatStore {
      */
     suspend fun renameConversation(convId: String, alias: String?)
 
+    /**
+     * 删除会话及其全部消息（外键 CASCADE），删除不存在的会话是空操作。
+     *
+     * 调用方**必须先断开该会话的链路**：PeerLink 内存队列里还挂着待重发的消息，
+     * 边删边发会让已删除的消息继续以 DATA 帧出现在对端的聊天页里。
+     */
+    suspend fun deleteConversation(convId: String)
+
     suspend fun conversation(convId: String): Conversation?
 
     /** 会话列表按 lastMsgAt 降序。 */
