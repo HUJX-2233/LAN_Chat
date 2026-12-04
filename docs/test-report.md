@@ -2,8 +2,9 @@
 
 > 对应 test-plan.md 的 A（协议与编解码）、B（可靠性与去重）、F（边界异常）、E（UI 性能）四组。
 > 执行命令：`gradlew :protocol:test :app:testDebugUnitTest`（JVM）、`gradlew :app:connectedDebugAndroidTest`（设备）
-> 执行时间：2026-11-29 首轮 · **2026-12-02 复跑（含 M7）** · **2026-12-02 会话删除（D-034）增量复跑**
-> 结果：**JVM 92 例 + 设备 30 例全绿、0 失败**；`:app:assembleDebug` / `:app:assembleRelease` / `:app:assembleDebugAndroidTest` 均通过
+> 执行时间：2026-11-29 首轮 · **2026-12-02 复跑（含 M7）** · **2026-12-02 会话删除（D-034）增量复跑** · **2026-12-04 D-036 移除前台服务后终跑**
+> 结果：**JVM 86 例 + 设备 30 例全绿、0 失败**；`:app:assembleDebug` / `:app:assembleRelease` / `:app:assembleDebugAndroidTest` 均通过
+> （86 = 协议 70 + 应用 16。此前记录的 92 例含已随 D-036 删除的 `ServiceStatusTextTest` 6 例。）
 
 ---
 
